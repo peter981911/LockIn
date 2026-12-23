@@ -17,25 +17,37 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="LOCKIN"
-            android:textColor="#F4F6FA"
-            android:textSize="13sp"
+            android:text="LockIn"
+            android:textColor="#F5F7FB"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_gate"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="CLEAR"
-            android:textColor="#22C55E"
+            android:layout_marginEnd="10dp"
+            android:text="Ready"
+            android:textColor="#25C665"
             android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_add"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/widget_add_bg"
+            android:gravity="center"
+            android:text="+"
+            android:textColor="#F5F7FB"
+            android:textSize="18sp"
             android:textStyle="bold" />
     </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:gravity="center_vertical"
         android:orientation="horizontal">
@@ -52,15 +64,15 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#FF4F52"
+                android:textColor="#FF4D52"
                 android:textSize="26sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Danger"
-                android:textColor="#7C879B"
+                android:text="Urgent"
+                android:textColor="#758096"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -76,7 +88,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#F5A623"
+                android:textColor="#F4A931"
                 android:textSize="26sp"
                 android:textStyle="bold" />
 
@@ -84,7 +96,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Overdue"
-                android:textColor="#7C879B"
+                android:textColor="#758096"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -100,15 +112,15 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="#F4F6FA"
+                android:textColor="#F5F7FB"
                 android:textSize="26sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Pending"
-                android:textColor="#7C879B"
+                android:text="Open"
+                android:textColor="#758096"
                 android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
@@ -119,7 +131,7 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Tap to open LockIn"
-        android:textColor="#B8C0CF"
+        android:text="All clear"
+        android:textColor="#BCC4D4"
         android:textSize="12sp" />
 </LinearLayout>

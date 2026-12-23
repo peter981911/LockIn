@@ -223,7 +223,7 @@ function buildIcs(state) {
   }
 
   for (const task of state.tasks) {
-    if (task.done || !/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) continue;
+    if (task.done || task.deleted || !/^\d{4}-\d{2}-\d{2}$/.test(task.deadline)) continue;
     const nextNote = task.nextAction ? `Next 5m: ${task.nextAction}` : "Open LockIn and start 5 min.";
 
     if (task.internalDate && task.internalDate !== task.deadline) {
@@ -283,7 +283,63 @@ async function handleApi(req, res, pathname) {
 
   if (req.method === "GET" && pathname === "/api/state") {
     const state = await readState();
-    return sendJson(res, 200, state);
+    const visibleTasks = state.tasks.filter((t) => !t.deleted);
+    return sendJson(res, 200, { ...state, tasks: visibleTasks });
+  }
+
+  if (req.method === "POST" && pathname === "/api/sync") {
+    const body = await readJsonBody(req, 1024 * 1024);
+    const incoming = Array.isArray(body.tasks) ? body.tasks : [];
+    const { state } = await mutateState((s) => {
+      const byId = new Map();
+      for (const existing of s.tasks) {
+        if (existing && existing.id) byId.set(existing.id, existing);
+      }
+      const parseMs = (v) => {
+        if (!v) return 0;
+        if (typeof v === "number") return v;
+        const ms = Date.parse(v);
+        return Number.isNaN(ms) ? 0 : ms;
+      };
+      for (const raw of incoming.slice(0, 500)) {
+        if (!raw || !raw.id) continue;
+        const id = sanitizeText(raw.id, 64);
+        const existing = byId.get(id);
+        const incomingMs = parseMs(raw.lastTouchedAt);
+        const existingMs = existing ? parseMs(existing.lastTouchedAt) : -1;
+        if (!existing || incomingMs >= existingMs) {
+          const deadline = /^\d{4}-\d{2}-\d{2}$/.test(raw.deadline || "") ? raw.deadline : "";
+          const repeatRule = raw.repeatRule === "daily" || raw.repeatRule === "weekly" ? raw.repeatRule : "";
+          const mergedMinutes = { ...(existing?.minutesByDate || {}) };
+          if (raw.minutesByDate && typeof raw.minutesByDate === "object") {
+            for (const [k, val] of Object.entries(raw.minutesByDate)) {
+              mergedMinutes[k] = Math.max(Number(mergedMinutes[k]) || 0, Number(val) || 0);
+            }
+          }
+          byId.set(id, {
+            id,
+            title: sanitizeText(raw.title, 180) || existing?.title || "Untitled",
+            deadline,
+            internalDate: /^\d{4}-\d{2}-\d{2}$/.test(raw.internalDate || "")
+              ? raw.internalDate
+              : (deadline ? computeInternalDate(deadline, s.settings.bufferPercent) : ""),
+            nextAction: sanitizeText(raw.nextAction, 180),
+            category: sanitizeText(raw.category, 32) || "Work",
+            done: Boolean(raw.done),
+            doneAt: raw.doneAt || null,
+            createdAt: raw.createdAt || existing?.createdAt || new Date().toISOString(),
+            lastTouchedAt: raw.lastTouchedAt || new Date().toISOString(),
+            minutesByDate: mergedMinutes,
+            deferCount: Number(raw.deferCount) || 0,
+            lastDeferReason: sanitizeText(raw.lastDeferReason, 200),
+            repeatRule,
+            deleted: Boolean(raw.deleted),
+          });
+        }
+      }
+      s.tasks = Array.from(byId.values());
+    });
+    return sendJson(res, 200, { tasks: state.tasks, updatedAt: state.updatedAt });
   }
 
   if (req.method === "GET" && pathname === "/api/calendar.ics") {
@@ -384,11 +440,15 @@ async function handleApi(req, res, pathname) {
 
   if (taskMatch && req.method === "DELETE") {
     const id = decodeURIComponent(taskMatch[1]);
+    const nowIso = new Date().toISOString();
     let removed = false;
     const { state } = await mutateState((s) => {
-      const before = s.tasks.length;
-      s.tasks = s.tasks.filter((t) => t.id !== id);
-      removed = s.tasks.length < before;
+      const task = s.tasks.find((t) => t.id === id && !t.deleted);
+      if (task) {
+        task.deleted = true;
+        task.lastTouchedAt = nowIso;
+        removed = true;
+      }
     });
     if (!removed) return sendJson(res, 404, { error: "Task not found" });
     return sendJson(res, 200, { ok: true, updatedAt: state.updatedAt });

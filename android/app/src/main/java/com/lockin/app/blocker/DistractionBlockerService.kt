@@ -16,6 +16,19 @@ class DistractionBlockerService : AccessibilityService() {
         "com.andrewshu.android.reddit"
     )
 
+    private val browserUrlViewIds = mapOf(
+        "com.android.chrome" to listOf("com.android.chrome:id/url_bar"),
+        "com.brave.browser" to listOf("com.brave.browser:id/url_bar"),
+        "com.microsoft.emmx" to listOf("com.microsoft.emmx:id/url_bar"),
+        "com.sec.android.app.sbrowser" to listOf("com.sec.android.app.sbrowser:id/location_bar_edit_text"),
+        "org.mozilla.firefox" to listOf(
+            "org.mozilla.firefox:id/mozac_browser_toolbar_url_view",
+            "org.mozilla.firefox:id/url_bar_title"
+        ),
+        "com.opera.browser" to listOf("com.opera.browser:id/url_field"),
+        "com.kiwibrowser.browser" to listOf("com.kiwibrowser.browser:id/url_bar")
+    )
+
     private val shortsViewIds = listOf(
         "com.google.android.youtube:id/reel_player_page_container",
         "com.google.android.youtube:id/reel_watch_fragment_root",
@@ -32,29 +45,33 @@ class DistractionBlockerService : AccessibilityService() {
         if (now - lastRedirectAt < 3000L) return
 
         val store = TaskStore(applicationContext)
+        if (now < store.getGateUnlockUntilMs()) return
+
         val settings = store.getSettings()
         val gateLocked = store.isGateLocked()
 
-        // If earned break window is open, allow through until timer expires
-        if (now < store.getGateUnlockUntilMs()) return
-
-        var shouldBlock = false
         var blockMessage = ""
 
-        if (pkg in redditPackages && settings.blockReddit) {
-            shouldBlock = true
-            blockMessage = "Reddit blocked — check your pending tasks."
-        } else if (pkg == "com.google.android.youtube") {
-            if (settings.blockAllYouTubeWhenLocked && gateLocked) {
-                shouldBlock = true
-                blockMessage = "YouTube locked until Red tasks hit ${settings.minWorkPerRedTask}m."
-            } else if (settings.blockShorts && isShortsScreenOpen(rootInActiveWindow)) {
-                shouldBlock = true
-                blockMessage = "Shorts blocked — focus on your tasks."
+        when {
+            pkg in redditPackages && settings.blockReddit -> {
+                blockMessage = "Reddit blocked"
+            }
+
+            pkg == "com.google.android.youtube" -> {
+                if (settings.blockAllYouTubeWhenLocked && gateLocked) {
+                    blockMessage = "YouTube paused — clear urgent tasks"
+                } else if (settings.blockShorts && isShortsScreenOpen(rootInActiveWindow)) {
+                    blockMessage = "Shorts blocked"
+                }
+            }
+
+            pkg in browserUrlViewIds -> {
+                val url = readBrowserUrl(pkg, rootInActiveWindow) ?: return
+                blockMessage = evaluateBrowserUrl(url, settings.blockReddit, settings.blockShorts, settings.blockAllYouTubeWhenLocked, gateLocked)
             }
         }
 
-        if (shouldBlock) {
+        if (blockMessage.isNotEmpty()) {
             lastRedirectAt = now
             performGlobalAction(GLOBAL_ACTION_HOME)
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -63,6 +80,50 @@ class DistractionBlockerService : AccessibilityService() {
             }
             startActivity(intent)
         }
+    }
+
+    private fun readBrowserUrl(pkg: String, root: AccessibilityNodeInfo?): String? {
+        root ?: return null
+        val ids = browserUrlViewIds[pkg] ?: return null
+        return try {
+            for (viewId in ids) {
+                val nodes = root.findAccessibilityNodeInfosByViewId(viewId)
+                val node = nodes?.firstOrNull() ?: continue
+                if (node.isFocused) return null // Don't kick while typing a search query
+                val text = node.text?.toString()?.trim()?.lowercase()
+                if (!text.isNullOrEmpty()) return text
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun evaluateBrowserUrl(
+        rawUrl: String,
+        blockReddit: Boolean,
+        blockShorts: Boolean,
+        blockAllYouTube: Boolean,
+        gateLocked: Boolean
+    ): String {
+        val clean = rawUrl.removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        val isReddit = clean.startsWith("reddit.com") ||
+            clean.startsWith("old.reddit.com") ||
+            clean.startsWith("new.reddit.com") ||
+            clean.startsWith("sh.reddit.com") ||
+            clean.startsWith("m.reddit.com") ||
+            clean.startsWith("redd.it")
+        if (blockReddit && isReddit) return "Reddit blocked"
+
+        val isYt = clean.startsWith("youtube.com") ||
+            clean.startsWith("m.youtube.com") ||
+            clean.startsWith("youtu.be")
+        if (isYt) {
+            val isShortsPath = clean.contains("/shorts") || clean.startsWith("youtube.com/shorts")
+            if (blockShorts && isShortsPath) return "Shorts blocked"
+            if (blockAllYouTube && gateLocked) return "YouTube paused — clear urgent tasks"
+        }
+        return ""
     }
 
     private fun isShortsScreenOpen(root: AccessibilityNodeInfo?): Boolean {

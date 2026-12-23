@@ -43,11 +43,11 @@ class LockInWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_danger, danger.toString())
             views.setTextViewText(R.id.widget_overdue, overdue.toString())
             views.setTextViewText(R.id.widget_pending, pending.size.toString())
-            views.setTextViewText(R.id.widget_gate, if (locked) "LOCKED" else "CLEAR")
-            views.setTextColor(R.id.widget_gate, Color.parseColor(if (locked) "#FF4F52" else "#22C55E"))
+            views.setTextViewText(R.id.widget_gate, if (locked) "Locked" else "Ready")
+            views.setTextColor(R.id.widget_gate, Color.parseColor(if (locked) "#FF4D52" else "#25C665"))
             views.setTextViewText(
                 R.id.widget_next,
-                pending.firstOrNull()?.let { "Next: ${it.title}" } ?: "Clear slate — tap to add"
+                pending.firstOrNull()?.title ?: "All clear"
             )
 
             val launchIntent = Intent(context, MainActivity::class.java)
@@ -58,6 +58,19 @@ class LockInWidgetProvider : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.widget_root, pi)
+
+            val addIntent = Intent(context, MainActivity::class.java).apply {
+                putExtra("open_add", true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val addPi = PendingIntent.getActivity(
+                context,
+                widgetId + 10000,
+                addIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_add, addPi)
+
             manager.updateAppWidget(widgetId, views)
         }
     }

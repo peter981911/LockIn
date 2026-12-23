@@ -11,21 +11,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object LockColors {
-    val Bg = Color(0xFF090B0F)
-    val Surface = Color(0xFF12151C)
-    val Surface2 = Color(0xFF191D27)
-    val Surface3 = Color(0xFF222735)
-    val Border = Color(0x18FFFFFF)
-    val BorderStrong = Color(0x28FFFFFF)
-    val Text = Color(0xFFF4F6FA)
-    val TextSoft = Color(0xFFB8C0CF)
-    val Muted = Color(0xFF7C879B)
-    val Danger = Color(0xFFFF4F52)
-    val DangerBg = Color(0x20FF4F52)
-    val Amber = Color(0xFFF5A623)
-    val AmberBg = Color(0x20F5A623)
-    val Green = Color(0xFF22C55E)
-    val GreenBg = Color(0x2022C55E)
+    val Bg = Color(0xFF080A0E)
+    val Surface = Color(0xFF11141B)
+    val Surface2 = Color(0xFF171B24)
+    val Surface3 = Color(0xFF202634)
+    val Border = Color(0x14FFFFFF)
+    val BorderStrong = Color(0x24FFFFFF)
+    val Text = Color(0xFFF5F7FB)
+    val TextSoft = Color(0xFFBCC4D4)
+    val Muted = Color(0xFF758096)
+    val Danger = Color(0xFFFF4D52)
+    val DangerBg = Color(0x1EFF4D52)
+    val Amber = Color(0xFFF4A931)
+    val AmberBg = Color(0x1EF4A931)
+    val Green = Color(0xFF25C665)
+    val GreenBg = Color(0x1E25C665)
 }
 
 private val DarkPalette = darkColorScheme(
@@ -44,12 +44,12 @@ private val LockTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.ExtraBold,
         fontSize = 22.sp,
-        letterSpacing = (-0.4).sp,
+        letterSpacing = (-0.5).sp,
         color = LockColors.Text
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         letterSpacing = (-0.2).sp,
         color = LockColors.Text
@@ -62,7 +62,7 @@ private val LockTypography = Typography(
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         color = LockColors.Muted
     )
