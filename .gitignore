@@ -1,0 +1,17 @@
+# Local web app user data
+app/data/
+
+# Android / Gradle build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS clutter
+.DS_Store
+Thumbs.db

@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b0f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>LockIn</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.svg" alt="" class="brand-icon" />
+        <div class="brand-meta">
+          <div class="brand-title">LockIn</div>
+          <div id="sync-status" class="sync-pill offline">
+            <span class="dot"></span><span id="sync-label">Connecting</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-tour-top" class="btn-icon" type="button" title="Guided tour" aria-label="Guided tour">?</button>
+        <button id="btn-quiet" class="btn-ghost-sm desktop-only" type="button" title="Compact laptop view">Quiet</button>
+        <button id="btn-add-top" class="btn-primary-sm" type="button">+ New</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- RADAR TAB -->
+      <section id="view-radar" class="view active" aria-label="Radar">
+        <div id="tour-stats" class="radar-grid">
+          <button class="stat-card danger" data-jump-filter="danger" type="button">
+            <span class="stat-value" id="stat-danger">0</span>
+            <span class="stat-label">Danger</span>
+          </button>
+          <button class="stat-card overdue" data-jump-filter="overdue" type="button">
+            <span class="stat-value" id="stat-overdue">0</span>
+            <span class="stat-label">Overdue</span>
+          </button>
+          <button class="stat-card stale" data-jump-filter="stale" type="button">
+            <span class="stat-value" id="stat-stale">0</span>
+            <span class="stat-label">Stale</span>
+          </button>
+          <button class="stat-card total" data-jump-filter="pending" type="button">
+            <span class="stat-value" id="stat-pending">0</span>
+            <span class="stat-label">Pending</span>
+          </button>
+        </div>
+
+        <div id="gate-card" class="gate-card locked">
+          <div class="gate-meta">
+            <div class="gate-eyebrow">YouTube / Shorts / Reddit</div>
+            <div class="gate-title" id="gate-title">Locked</div>
+            <div class="gate-sub" id="gate-sub">Loading…</div>
+          </div>
+          <button id="btn-gate-check" class="btn-gate" type="button">Unlock?</button>
+        </div>
+
+        <div class="checkpoints-bar" id="checkpoints-bar"></div>
+
+        <div id="tour-danger-section">
+          <div class="section-head">
+            <h2>Action Now <span class="badge badge-danger" id="count-now">0</span></h2>
+          </div>
+          <div id="radar-danger-list" class="task-list"></div>
+        </div>
+
+        <div class="section-head quiet-hide">
+          <h2>Upcoming <span class="badge badge-amber" id="count-early">0</span></h2>
+          <span class="section-note">4–7d</span>
+        </div>
+        <div id="radar-early-list" class="task-list quiet-hide"></div>
+
+        <div id="radar-empty" class="empty-card hidden">
+          <div class="empty-title">Clear slate</div>
+          <div class="empty-sub">Add pending tasks with real deadlines.</div>
+          <div class="empty-actions">
+            <button id="btn-empty-add" class="btn-primary" type="button">+ Add Task</button>
+            <button id="btn-empty-tour" class="btn-secondary" type="button">Take Tour</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ALL TASKS TAB -->
+      <section id="view-all" class="view" aria-label="All Tasks">
+        <div class="search-row">
+          <input id="search-input" type="search" placeholder="Search tasks…" autocomplete="off" />
+        </div>
+        <div class="filter-chips" id="filter-chips">
+          <button class="chip active" data-filter="pending" type="button">Pending</button>
+          <button class="chip" data-filter="danger" type="button">Danger</button>
+          <button class="chip" data-filter="early" type="button">4–7d</button>
+          <button class="chip" data-filter="later" type="button">Later</button>
+          <button class="chip" data-filter="done" type="button">Done</button>
+        </div>
+        <div id="all-summary" class="all-summary"></div>
+        <div id="all-task-list" class="task-list"></div>
+      </section>
+
+      <!-- FOCUS TAB -->
+      <section id="view-focus" class="view" aria-label="Focus">
+        <div id="tour-focus-panel" class="focus-panel">
+          <select id="focus-task-select" class="select-input" aria-label="Target task"></select>
+          <div id="focus-next-action" class="focus-next-hint"></div>
+
+          <div class="timer-ring-wrap">
+            <svg class="timer-ring" viewBox="0 0 220 220">
+              <circle class="ring-track" cx="110" cy="110" r="96"></circle>
+              <circle id="ring-progress" class="ring-progress" cx="110" cy="110" r="96"></circle>
+            </svg>
+            <div class="timer-center">
+              <div id="timer-display" class="timer-display">25:00</div>
+              <div id="timer-state" class="timer-state">READY</div>
+            </div>
+          </div>
+
+          <div class="preset-row">
+            <button class="preset-btn" data-mins="5" type="button">5m</button>
+            <button class="preset-btn active" data-mins="25" type="button">25m</button>
+            <button class="preset-btn" data-mins="50" type="button">50m</button>
+          </div>
+
+          <div class="focus-actions">
+            <button id="btn-timer-toggle" class="btn-primary btn-lg" type="button">Start</button>
+            <button id="btn-timer-log" class="btn-secondary" type="button">Log</button>
+            <button id="btn-timer-reset" class="btn-ghost" type="button">Reset</button>
+          </div>
+
+          <div class="today-focus-card">
+            <span class="today-focus-label">Today</span>
+            <span class="today-focus-value"><span id="today-focus-mins">0</span>m</span>
+          </div>
+          <div id="recent-focus-list" class="recent-logs"></div>
+        </div>
+      </section>
+
+      <!-- SETUP TAB -->
+      <section id="view-setup" class="view" aria-label="Setup">
+        <div class="panel tour-banner-panel">
+          <div class="row-between">
+            <div>
+              <h3>Guided Tour</h3>
+              <p class="panel-sub-tight">Learn every tab in 60 seconds.</p>
+            </div>
+            <button id="btn-start-tour" class="btn-primary-sm" type="button">Start Tour</button>
+          </div>
+        </div>
+
+        <div id="tour-alarms-panel" class="panel">
+          <h3>Phone Alarms</h3>
+          <p class="panel-sub-tight">Import once for loud native Calendar alerts.</p>
+          <div class="btn-stack">
+            <button id="btn-download-ics" class="btn-primary" type="button">Download Alarms (.ics)</button>
+            <div class="form-grid-2">
+              <button id="btn-enable-notif" class="btn-secondary" type="button">Browser Alerts</button>
+              <button id="btn-test-chime" class="btn-ghost" type="button">Test Chime</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Schedule &amp; Rules</h3>
+          <div class="form-grid-3">
+            <div>
+              <label class="field-label" for="cp-1">Morning</label>
+              <input id="cp-1" type="time" class="text-input" />
+            </div>
+            <div>
+              <label class="field-label" for="cp-2">Midday</label>
+              <input id="cp-2" type="time" class="text-input" />
+            </div>
+            <div>
+              <label class="field-label" for="cp-3">Night</label>
+              <input id="cp-3" type="time" class="text-input" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="opt-buffer">Early buffer %</label>
+              <input id="opt-buffer" type="number" min="10" max="60" class="text-input" />
+            </div>
+            <div>
+              <label class="field-label" for="opt-stale">Stale days</label>
+              <input id="opt-stale" type="number" min="1" max="14" class="text-input" />
+            </div>
+            <div>
+              <label class="field-label" for="opt-unlock-mins">Min/Red task</label>
+              <input id="opt-unlock-mins" type="number" min="5" max="90" class="text-input" />
+            </div>
+            <div>
+              <label class="field-label" for="opt-earned-mins">Break min</label>
+              <input id="opt-earned-mins" type="number" min="10" max="90" class="text-input" />
+            </div>
+          </div>
+          <label class="toggle-row">
+            <span>Sound &amp; vibration</span>
+            <input id="opt-sound" type="checkbox" />
+          </label>
+          <button id="btn-save-settings" class="btn-secondary btn-full" type="button">Save Rules</button>
+        </div>
+
+        <div class="panel">
+          <h3>Phone Blocker Tips</h3>
+          <div class="simple-list">
+            <div class="simple-item"><span>1</span>Uninstall Reddit app.</div>
+            <div class="simple-item"><span>2</span>YouTube → Turn OFF Watch History.</div>
+            <div class="simple-item"><span>3</span>Optional: NoScroll / NextDNS.</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Import &amp; Backup</h3>
+          <textarea id="bulk-input" rows="3" class="text-input" placeholder="Task | YYYY-MM-DD | First 5m step"></textarea>
+          <div class="btn-row-wrap">
+            <button id="btn-bulk-add" class="btn-secondary" type="button">Add Lines</button>
+            <button id="btn-export-json" class="btn-ghost" type="button">Export</button>
+            <label class="btn-ghost file-label">
+              Import
+              <input id="file-import-json" type="file" accept="application/json" hidden />
+            </label>
+            <button id="btn-clear-done" class="btn-ghost danger-text" type="button">Clear Done</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <button id="fab-add" class="fab" type="button" aria-label="Add task">+</button>
+
+    <nav class="bottom-nav" aria-label="Primary">
+      <button class="nav-btn active" data-tab="radar" type="button">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="3" x2="12" y2="7"/></svg>
+        <span>Radar</span>
+      </button>
+      <button class="nav-btn" data-tab="all" type="button">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="14" y2="17"/></svg>
+        <span>All</span>
+      </button>
+      <button class="nav-btn" data-tab="focus" type="button">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="9" y1="2" x2="15" y2="2"/></svg>
+        <span>Focus</span>
+      </button>
+      <button class="nav-btn" data-tab="setup" type="button">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="8" cy="6" r="2" fill="#090b0f"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="16" cy="12" r="2" fill="#090b0f"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2" fill="#090b0f"/></svg>
+        <span>Setup</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- TASK ADD / EDIT MODAL -->
+  <div id="modal-task" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-task-heading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-task-heading">New Task</h3>
+        <button class="icon-close" data-close="modal-task" type="button" aria-label="Close">✕</button>
+      </div>
+      <form id="task-form">
+        <input type="hidden" id="task-id" />
+        <label class="field-label" for="task-title">Title</label>
+        <input id="task-title" type="text" class="text-input" placeholder="Submit lab report" required maxlength="180" />
+
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label" for="task-deadline">Deadline</label>
+            <input id="task-deadline" type="date" class="text-input" />
+          </div>
+          <div>
+            <label class="field-label" for="task-category">Tag</label>
+            <select id="task-category" class="select-input">
+              <option value="Work">Work</option>
+              <option value="Study">Study</option>
+              <option value="Personal">Personal</option>
+              <option value="Errand">Errand</option>
+            </select>
+          </div>
+        </div>
+        <div id="early-preview" class="early-preview"></div>
+
+        <label class="field-label" for="task-next">First 5-min step</label>
+        <input id="task-next" type="text" class="text-input" placeholder="Open doc &amp; write outline" maxlength="180" />
+
+        <div class="modal-actions">
+          <button id="btn-delete-task" class="btn-ghost danger-text hidden" type="button">Delete</button>
+          <div class="spacer"></div>
+          <button class="btn-ghost" data-close="modal-task" type="button">Cancel</button>
+          <button class="btn-primary" type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- DEFER MODAL -->
+  <div id="modal-defer" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Postpone Task</h3>
+        <button class="icon-close" data-close="modal-defer" type="button" aria-label="Close">✕</button>
+      </div>
+      <p class="panel-sub-tight" id="defer-task-name"></p>
+      <label class="field-label" for="defer-reason">Reason</label>
+      <input id="defer-reason" type="text" class="text-input" placeholder="Blocked by…" required maxlength="200" />
+      <div class="modal-actions">
+        <div class="spacer"></div>
+        <button class="btn-ghost" data-close="modal-defer" type="button">Cancel</button>
+        <button id="btn-defer-confirm" class="btn-danger" type="button">Defer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DISTRACTION GATE MODAL -->
+  <div id="modal-gate" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card gate-modal-card">
+      <div class="modal-head">
+        <h3>Pause First</h3>
+        <button class="icon-close" data-close="modal-gate" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="gate-modal-stats" class="gate-modal-stats"></div>
+      <div id="gate-modal-list" class="gate-modal-list"></div>
+
+      <div id="gate-countdown-wrap" class="countdown-box">
+        <div id="gate-countdown-num" class="countdown-num">15</div>
+        <div class="progress-track"><div id="gate-countdown-bar" class="progress-fill"></div></div>
+      </div>
+
+      <div id="gate-override-wrap" class="hidden">
+        <label class="field-label" for="gate-reason">Reason to unlock</label>
+        <input id="gate-reason" type="text" class="text-input" placeholder="Specific tutorial…" />
+      </div>
+
+      <div class="btn-stack">
+        <button id="btn-gate-work" class="btn-primary btn-lg" type="button">Work 5m Instead</button>
+        <button id="btn-gate-unlock" class="btn-ghost danger-text" type="button" disabled>Wait 15s…</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DAILY CHECKPOINT AUDIT MODAL -->
+  <div id="modal-audit" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="audit-title">Checkpoint</h3>
+        <button class="icon-close" data-close="modal-audit" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="audit-body" class="audit-body"></div>
+      <div class="btn-stack">
+        <button id="btn-audit-work" class="btn-primary btn-lg" type="button">Start #1 Task (25m)</button>
+        <button id="btn-audit-done" class="btn-secondary" type="button">Checked</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- INTERACTIVE GUIDED TOUR -->
+  <div id="tour-layer" class="tour-layer hidden" aria-live="polite">
+    <div id="tour-backdrop" class="tour-backdrop"></div>
+    <div id="tour-spotlight" class="tour-spotlight hidden"></div>
+    <div id="tour-card" class="tour-card">
+      <div class="tour-top">
+        <span id="tour-step-label" class="tour-step-pill">1 / 8</span>
+        <button id="btn-tour-skip" class="tour-skip" type="button">Skip</button>
+      </div>
+      <div class="tour-progress-track"><div id="tour-progress-fill" class="tour-progress-fill"></div></div>
+      <h3 id="tour-title" class="tour-title"></h3>
+      <p id="tour-body" class="tour-body"></p>
+      <div class="tour-actions">
+        <button id="btn-tour-prev" class="btn-ghost-sm" type="button">Back</button>
+        <button id="btn-tour-next" class="btn-primary-sm" type="button">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
