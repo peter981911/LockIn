@@ -21,9 +21,28 @@ data class ActiveFocusSession(
     val endAtMs: Long
 )
 
-class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null, 2) {
+class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context.applicationContext, "lockin.db", null, 2) {
 
-    private val prefs = context.getSharedPreferences("lockin_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("lockin_prefs", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var stateVersion: Long = 1L
+
+    fun getStateVersion(): Long = stateVersion
+
+    private fun bumpStateVersion() {
+        stateVersion += 1L
+    }
+
+    companion object {
+        @Volatile
+        private var INSTANCE: TaskStore? = null
+
+        fun getInstance(context: Context): TaskStore =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: TaskStore(context.applicationContext).also { INSTANCE = it }
+            }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -111,6 +130,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             put("deleted", if (task.deleted) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("tasks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        bumpStateVersion()
     }
 
     fun addTask(
@@ -273,7 +293,8 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
         blockShorts = prefs.getBoolean("block_shorts", true),
         blockReddit = prefs.getBoolean("block_reddit", true),
         blockAllYouTubeWhenLocked = prefs.getBoolean("block_all_yt", false),
-        syncUrl = prefs.getString("sync_url", "") ?: ""
+        syncUrl = prefs.getString("sync_url", "") ?: "",
+        updateToken = prefs.getString("update_token", "") ?: ""
     )
 
     fun saveSettings(s: AppSettings) {
@@ -289,7 +310,9 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             .putBoolean("block_reddit", s.blockReddit)
             .putBoolean("block_all_yt", s.blockAllYouTubeWhenLocked)
             .putString("sync_url", s.syncUrl.trim().trimEnd('/'))
+            .putString("update_token", s.updateToken.trim())
             .apply()
+        bumpStateVersion()
     }
 
     fun getCheckedSlotsToday(): Set<String> =
@@ -312,6 +335,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             editor.putInt("override_count_$today", prefs.getInt("override_count_$today", 0) + 1)
         }
         editor.apply()
+        bumpStateVersion()
     }
 
     fun isGateLocked(): Boolean {

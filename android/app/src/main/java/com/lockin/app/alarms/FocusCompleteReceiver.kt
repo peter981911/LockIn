@@ -15,7 +15,7 @@ import com.lockin.app.widget.LockInWidgetProvider
 class FocusCompleteReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-        val store = TaskStore(context)
+        val store = TaskStore.getInstance(context)
         val active = store.getActiveFocus() ?: return
         val minutes = active.presetMins.coerceAtLeast(1)
         val title = active.taskTitle.ifBlank { "Focus session" }

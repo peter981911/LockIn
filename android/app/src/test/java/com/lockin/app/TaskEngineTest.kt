@@ -92,4 +92,11 @@ class TaskEngineTest {
         val broken = setOf("2026-12-20", "2026-12-19")
         assertEquals(0, TaskEngine.computeStreak(broken, today))
     }
+
+    @Test
+    fun isUpdateAvailable_comparesVersionCodes() {
+        assertTrue(TaskEngine.isUpdateAvailable(3, 12))
+        assertFalse(TaskEngine.isUpdateAvailable(12, 12))
+        assertFalse(TaskEngine.isUpdateAvailable(15, 12))
+    }
 }

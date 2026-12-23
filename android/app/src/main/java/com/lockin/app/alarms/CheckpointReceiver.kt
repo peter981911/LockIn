@@ -18,7 +18,7 @@ class CheckpointReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val slot = intent?.getStringExtra("slot") ?: "Check"
-        val store = TaskStore(context)
+        val store = TaskStore.getInstance(context)
         val settings = store.getSettings()
         val pending = store.getAllTasks().filter { !it.done }
         val danger = pending.count { TaskEngine.classify(it, settings.staleDays).zone == Zone.DANGER }

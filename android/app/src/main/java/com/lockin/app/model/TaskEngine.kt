@@ -51,7 +51,8 @@ data class AppSettings(
     val blockShorts: Boolean = true,
     val blockReddit: Boolean = true,
     val blockAllYouTubeWhenLocked: Boolean = false,
-    val syncUrl: String = ""
+    val syncUrl: String = "",
+    val updateToken: String = ""
 )
 
 data class DayStat(
@@ -134,6 +135,9 @@ object TaskEngine {
         }
         return streak
     }
+
+    fun isUpdateAvailable(currentVersionCode: Int, latestVersionCode: Int): Boolean =
+        latestVersionCode > currentVersionCode
 
     fun minutesLoggedToday(task: TaskItem, today: LocalDate = LocalDate.now()): Int =
         if (task.todayDate == todayIso(today)) task.todayMinutes else 0

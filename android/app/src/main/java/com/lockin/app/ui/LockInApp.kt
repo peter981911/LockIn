@@ -79,9 +79,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,7 +101,10 @@ import com.lockin.app.model.DayStat
 import com.lockin.app.model.TaskEngine
 import com.lockin.app.model.TaskItem
 import com.lockin.app.model.Zone
+import com.lockin.app.BuildConfig
 import com.lockin.app.sync.SyncClient
+import com.lockin.app.update.AppUpdater
+import com.lockin.app.update.UpdateInfo
 import com.lockin.app.widget.LockInWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -130,6 +136,7 @@ fun LockInApp(
     onKeepScreenOn: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(Tab.RADAR) }
     var tasks by remember { mutableStateOf(store.getAllTasks()) }
@@ -142,6 +149,10 @@ fun LockInApp(
     var gateUnlockUntil by remember { mutableLongStateOf(store.getGateUnlockUntilMs()) }
     var syncNote by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME}") }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var filterKey by remember { mutableStateOf("open") }
@@ -244,9 +255,55 @@ fun LockInApp(
         }
     }
 
+    fun checkUpdates(silent: Boolean = false) {
+        if (updateBusy) return
+        updateBusy = true
+        if (!silent) updateStatus = "Checking…"
+        scope.launch {
+            val token = store.getSettings().updateToken
+            val result = withContext(Dispatchers.IO) { AppUpdater.checkForUpdate(token) }
+            updateBusy = false
+            if (result.ok) {
+                availableUpdate = result.update
+                if (!silent || result.update != null) updateStatus = result.message
+            } else if (!silent) {
+                updateStatus = result.message
+            }
+        }
+    }
+
+    fun installAvailableUpdate() {
+        val info = availableUpdate ?: return
+        if (!AppUpdater.canInstall(context)) {
+            updateStatus = "Allow installs, then tap again"
+            AppUpdater.openInstallPermissionSettings(context)
+            return
+        }
+        if (updateBusy) return
+        updateBusy = true
+        updateProgress = 0
+        updateStatus = "Downloading…"
+        scope.launch {
+            val token = store.getSettings().updateToken
+            val file = withContext(Dispatchers.IO) {
+                AppUpdater.downloadApk(context, info, token) { pct ->
+                    scope.launch(Dispatchers.Main) { updateProgress = pct }
+                }
+            }
+            updateBusy = false
+            if (file != null) {
+                updateStatus = "Opening installer…"
+                AppUpdater.launchInstaller(context, file)
+            } else {
+                updateStatus = "Download failed"
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         restoreFocusState()
         if (settings.syncUrl.isNotBlank()) runSync(showMessage = false)
+        checkUpdates(silent = true)
         while (true) {
             nowMs = System.currentTimeMillis()
             delay(1000L)
@@ -408,6 +465,34 @@ fun LockInApp(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            availableUpdate?.let { upd ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(LockColors.GreenBg)
+                        .border(1.dp, LockColors.Green.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !updateBusy) { installAvailableUpdate() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (updateBusy) "Downloading $updateProgress%" else "Update v${upd.versionName} ready",
+                        color = LockColors.Green,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        if (updateBusy) "…" else "Install",
+                        color = LockColors.Text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
             if (!blockedBanner.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -449,11 +534,22 @@ fun LockInApp(
                             refresh()
                         }
                     },
-                    onCheckSlot = { slot -> store.markSlotChecked(slot); refresh() },
+                    onCheckSlot = { slot ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.markSlotChecked(slot)
+                        refresh()
+                    },
                     onEdit = { editingTask = it; showTaskDialog = true },
-                    onFocus = { task -> startFocus(task, 25) },
+                    onFocus = { task ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        startFocus(task, 25)
+                    },
                     onPlus15 = { task -> store.addMinutes(task.id, 15); refresh() },
-                    onDone = { task -> store.completeTask(task); refresh() },
+                    onDone = { task ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        store.completeTask(task)
+                        refresh()
+                    },
                     onDefer = { deferTask = it },
                     onAdd = { editingTask = null; showTaskDialog = true }
                 )
@@ -521,6 +617,12 @@ fun LockInApp(
                     settings = settings,
                     syncing = syncing,
                     syncNote = syncNote,
+                    updateStatus = updateStatus,
+                    updateBusy = updateBusy,
+                    updateProgress = updateProgress,
+                    hasUpdate = availableUpdate != null,
+                    onCheckUpdate = { checkUpdates(silent = false) },
+                    onInstallUpdate = { installAvailableUpdate() },
                     onSyncNow = { runSync(showMessage = true) },
                     onSaveSettings = { updated ->
                         store.saveSettings(updated)
@@ -1201,6 +1303,12 @@ private fun SetupView(
     settings: AppSettings,
     syncing: Boolean,
     syncNote: String,
+    updateStatus: String,
+    updateBusy: Boolean,
+    updateProgress: Int,
+    hasUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onSyncNow: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onClearDone: () -> Unit,
@@ -1239,6 +1347,7 @@ private fun SetupView(
     var cp2 by remember(settings.checkpoint2) { mutableStateOf(settings.checkpoint2) }
     var cp3 by remember(settings.checkpoint3) { mutableStateOf(settings.checkpoint3) }
     var syncUrl by remember(settings.syncUrl) { mutableStateOf(settings.syncUrl) }
+    var updateToken by remember(settings.updateToken) { mutableStateOf(settings.updateToken) }
 
     Column(
         modifier = Modifier
@@ -1319,6 +1428,61 @@ private fun SetupView(
                         colors = ButtonDefaults.buttonColors(containerColor = LockColors.Surface3, contentColor = LockColors.Text)
                     ) {
                         Text(if (syncing) "Syncing…" else "Save & Sync", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        Surface(color = LockColors.Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, LockColors.Border)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Updates", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LockColors.Text)
+                    Text(updateStatus, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = if (hasUpdate) LockColors.Green else LockColors.Muted)
+                }
+                if (updateBusy && updateProgress > 0) {
+                    LinearProgressIndicator(
+                        progress = { updateProgress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                        color = LockColors.Green,
+                        trackColor = LockColors.Surface3
+                    )
+                }
+                OutlinedTextField(
+                    value = updateToken,
+                    onValueChange = { updateToken = it },
+                    placeholder = { Text("GitHub token (private repo only)", color = LockColors.Muted, fontSize = 13.sp) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            onSaveSettings(settings.copy(updateToken = updateToken.trim()))
+                            if (hasUpdate) onInstallUpdate() else onCheckUpdate()
+                        },
+                        enabled = !updateBusy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (hasUpdate) LockColors.Green else LockColors.Surface3,
+                            contentColor = if (hasUpdate) LockColors.Bg else LockColors.Text
+                        )
+                    ) {
+                        Text(
+                            if (updateBusy) "Working…" else if (hasUpdate) "Install Update" else "Check Update",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (!AppUpdater.canInstall(context)) {
+                        OutlinedButton(
+                            onClick = { AppUpdater.openInstallPermissionSettings(context) },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, LockColors.BorderStrong)
+                        ) {
+                            Text("Allow", color = LockColors.TextSoft, fontSize = 13.sp)
+                        }
                     }
                 }
             }
