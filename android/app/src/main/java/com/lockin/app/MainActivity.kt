@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val store = TaskStore(applicationContext)
+        val store = TaskStore.getInstance(applicationContext)
         CheckpointScheduler.scheduleAll(applicationContext)
         LockInWidgetProvider.updateAll(applicationContext)
         blockedBanner = intent?.getStringExtra("blocked_reason")

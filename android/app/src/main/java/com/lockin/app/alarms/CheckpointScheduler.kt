@@ -10,7 +10,7 @@ import java.util.Calendar
 
 object CheckpointScheduler {
     fun scheduleAll(context: Context) {
-        val store = TaskStore(context)
+        val store = TaskStore.getInstance(context)
         val settings = store.getSettings()
         val slots = listOf(settings.checkpoint1, settings.checkpoint2, settings.checkpoint3)
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager

@@ -3,6 +3,21 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciRunNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
+val appVersionCode = if (ciRunNumber != null && ciRunNumber > 0) ciRunNumber + 10 else 3
+val appVersionName = if (ciRunNumber != null && ciRunNumber > 0) "1.2.$ciRunNumber" else "1.2.0"
+
+val keystoreFilePath = System.getenv("KEYSTORE_FILE")
+val keystorePass = System.getenv("KEYSTORE_PASS")
+val keystoreAlias = System.getenv("KEY_ALIAS")
+val keystoreKeyPass = System.getenv("KEY_PASS")
+val hasFixedKeystore =
+    !keystoreFilePath.isNullOrBlank() &&
+        !keystorePass.isNullOrBlank() &&
+        !keystoreAlias.isNullOrBlank() &&
+        !keystoreKeyPass.isNullOrBlank() &&
+        file(keystoreFilePath).exists()
+
 android {
     namespace = "com.lockin.app"
     compileSdk = 34
@@ -11,11 +26,22 @@ android {
         applicationId = "com.lockin.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasFixedKeystore) {
+            create("fixedDebug") {
+                storeFile = file(keystoreFilePath!!)
+                storePassword = keystorePass
+                keyAlias = keystoreAlias
+                keyPassword = keystoreKeyPass
+            }
         }
     }
 
@@ -26,9 +52,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasFixedKeystore) {
+                signingConfig = signingConfigs.getByName("fixedDebug")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
+            if (hasFixedKeystore) {
+                signingConfig = signingConfigs.getByName("fixedDebug")
+            }
         }
     }
 
@@ -43,6 +75,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

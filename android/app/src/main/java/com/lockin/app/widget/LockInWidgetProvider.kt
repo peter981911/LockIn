@@ -32,7 +32,7 @@ class LockInWidgetProvider : AppWidgetProvider() {
         }
 
         private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
-            val store = TaskStore(context)
+            val store = TaskStore.getInstance(context)
             val settings = store.getSettings()
             val pending = TaskEngine.sortedTasks(store.getAllTasks().filter { !it.done }, settings.staleDays)
             val danger = pending.count { TaskEngine.classify(it, settings.staleDays).zone == Zone.DANGER }

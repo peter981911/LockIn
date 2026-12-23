@@ -37,6 +37,11 @@ class DistractionBlockerService : AccessibilityService() {
     )
 
     private var lastRedirectAt = 0L
+    private var cachedVersion = -1L
+    private var cachedAtMs = 0L
+    private var cachedSettings = com.lockin.app.model.AppSettings()
+    private var cachedGateLocked = false
+    private var cachedUnlockUntilMs = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
@@ -44,11 +49,20 @@ class DistractionBlockerService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastRedirectAt < 3000L) return
 
-        val store = TaskStore(applicationContext)
-        if (now < store.getGateUnlockUntilMs()) return
+        val store = TaskStore.getInstance(applicationContext)
+        val ver = store.getStateVersion()
+        if (ver != cachedVersion || now - cachedAtMs > 2000L) {
+            cachedSettings = store.getSettings()
+            cachedUnlockUntilMs = store.getGateUnlockUntilMs()
+            cachedGateLocked = store.isGateLocked()
+            cachedVersion = ver
+            cachedAtMs = now
+        }
 
-        val settings = store.getSettings()
-        val gateLocked = store.isGateLocked()
+        if (now < cachedUnlockUntilMs) return
+
+        val settings = cachedSettings
+        val gateLocked = cachedGateLocked
 
         var blockMessage = ""
 

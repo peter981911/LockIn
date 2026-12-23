@@ -79,9 +79,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,7 +101,9 @@ import com.lockin.app.model.DayStat
 import com.lockin.app.model.TaskEngine
 import com.lockin.app.model.TaskItem
 import com.lockin.app.model.Zone
-import com.lockin.app.sync.SyncClient
+import com.lockin.app.BuildConfig
+import com.lockin.app.update.AppUpdater
+import com.lockin.app.update.UpdateInfo
 import com.lockin.app.widget.LockInWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -115,10 +120,10 @@ private data class TourStep(val tab: Tab, val title: String, val body: String)
 private val TOUR_STEPS = listOf(
     TourStep(Tab.RADAR, "Welcome to LockIn", "Keep pending tasks visible, finish before deadlines, and stay off Shorts and Reddit."),
     TourStep(Tab.RADAR, "Live Counts", "Urgent covers overdue, due in 3 days, or idle tasks. Tap any number to filter."),
-    TourStep(Tab.RADAR, "Focus Gate", "Locks Shorts and Reddit until urgent tasks have work logged. Repeat skips wait longer (15s → 30s → 60s)."),
+    TourStep(Tab.RADAR, "Focus Gate", "Your daily break budget for Shorts and Reddit. Once today's minutes run out, it locks until tomorrow."),
     TourStep(Tab.ALL, "All Tasks", "Search or filter Open, Urgent, Soon, Later, and Done. Repeating tasks renew automatically."),
     TourStep(Tab.FOCUS, "Timer & Streak", "Timer finishes with an alarm even when your screen is off. Track your 7-day rhythm below."),
-    TourStep(Tab.SETUP, "Quick Setup", "Turn on permissions, optional browser blocking, and Wi-Fi laptop sync right here.")
+    TourStep(Tab.SETUP, "Quick Setup", "Turn on permissions, blocking rules, daily check-ins, and built-in updates here.")
 )
 
 @Composable
@@ -130,6 +135,7 @@ fun LockInApp(
     onKeepScreenOn: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(Tab.RADAR) }
     var tasks by remember { mutableStateOf(store.getAllTasks()) }
@@ -140,8 +146,11 @@ fun LockInApp(
     var weekStats by remember { mutableStateOf(store.getWeekStats()) }
     var streak by remember { mutableIntStateOf(store.getStreak()) }
     var gateUnlockUntil by remember { mutableLongStateOf(store.getGateUnlockUntilMs()) }
-    var syncNote by remember { mutableStateOf("") }
-    var syncing by remember { mutableStateOf(false) }
+    var remainingDailyBreak by remember { mutableIntStateOf(store.getRemainingDailyBreakMinutes()) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME}") }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var filterKey by remember { mutableStateOf("open") }
@@ -169,6 +178,7 @@ fun LockInApp(
         weekStats = store.getWeekStats()
         streak = store.getStreak()
         gateUnlockUntil = store.getGateUnlockUntilMs()
+        remainingDailyBreak = store.getRemainingDailyBreakMinutes()
         LockInWidgetProvider.updateAll(context)
     }
 
@@ -196,17 +206,6 @@ fun LockInApp(
             FocusAlarmScheduler.cancel(context)
             focusRunning = false
             focusRemainingSec = focusPresetMins * 60
-            refresh()
-        }
-    }
-
-    fun runSync(showMessage: Boolean = true) {
-        if (store.getSettings().syncUrl.isBlank() || syncing) return
-        syncing = true
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { SyncClient.syncNow(store) }
-            syncing = false
-            if (showMessage || result.ok) syncNote = result.message
             refresh()
         }
     }
@@ -244,11 +243,62 @@ fun LockInApp(
         }
     }
 
+    fun checkUpdates(silent: Boolean = false) {
+        if (updateBusy) return
+        updateBusy = true
+        if (!silent) updateStatus = "Checking…"
+        scope.launch {
+            val token = store.getSettings().updateToken
+            val result = withContext(Dispatchers.IO) { AppUpdater.checkForUpdate(token) }
+            updateBusy = false
+            if (result.ok) {
+                availableUpdate = result.update
+                if (!silent || result.update != null) updateStatus = result.message
+            } else if (!silent) {
+                updateStatus = result.message
+            }
+        }
+    }
+
+    fun installAvailableUpdate() {
+        val info = availableUpdate ?: return
+        if (!AppUpdater.canInstall(context)) {
+            updateStatus = "Allow installs, then tap again"
+            AppUpdater.openInstallPermissionSettings(context)
+            return
+        }
+        if (updateBusy) return
+        updateBusy = true
+        updateProgress = 0
+        updateStatus = "Downloading…"
+        scope.launch {
+            val token = store.getSettings().updateToken
+            val file = withContext(Dispatchers.IO) {
+                AppUpdater.downloadApk(context, info, token) { pct ->
+                    scope.launch(Dispatchers.Main) { updateProgress = pct }
+                }
+            }
+            updateBusy = false
+            if (file != null) {
+                updateStatus = "Opening installer…"
+                AppUpdater.launchInstaller(context, file)
+            } else {
+                updateStatus = "Download failed"
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         restoreFocusState()
-        if (settings.syncUrl.isNotBlank()) runSync(showMessage = false)
+        checkUpdates(silent = true)
+        var wasOnBreak = store.getGateUnlockUntilMs() > System.currentTimeMillis()
         while (true) {
             nowMs = System.currentTimeMillis()
+            val onBreakNow = store.getGateUnlockUntilMs() > nowMs
+            if (wasOnBreak && !onBreakNow) {
+                refresh()
+            }
+            wasOnBreak = onBreakNow
             delay(1000L)
         }
     }
@@ -309,7 +359,9 @@ fun LockInApp(
         danger.filter { TaskEngine.minutesLoggedToday(it) < settings.minWorkPerRedTask }
     }
     val breakRemainingMs = (gateUnlockUntil - nowMs).coerceAtLeast(0L)
-    val gateLocked = breakRemainingMs == 0L && unclearedDanger.isNotEmpty()
+    val urgentLocked = unclearedDanger.isNotEmpty()
+    val dailyExhausted = !urgentLocked && breakRemainingMs == 0L && remainingDailyBreak <= 0
+    val gateLocked = breakRemainingMs == 0L && (urgentLocked || dailyExhausted)
 
     LaunchedEffect(pending) {
         if (focusTaskId == null || pending.none { it.id == focusTaskId }) {
@@ -408,6 +460,34 @@ fun LockInApp(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            availableUpdate?.let { upd ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(LockColors.GreenBg)
+                        .border(1.dp, LockColors.Green.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !updateBusy) { installAvailableUpdate() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        if (updateBusy) "Downloading $updateProgress%" else "Update v${upd.versionName} ready",
+                        color = LockColors.Green,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        if (updateBusy) "…" else "Install",
+                        color = LockColors.Text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
             if (!blockedBanner.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
@@ -436,24 +516,43 @@ fun LockInApp(
                     early = early,
                     staleDays = settings.staleDays,
                     gateLocked = gateLocked,
+                    urgentLocked = urgentLocked,
+                    dailyExhausted = dailyExhausted,
                     unclearedCount = unclearedDanger.size,
                     breakRemainingMs = breakRemainingMs,
-                    earnedMinutes = settings.earnedBreakMinutes,
+                    remainingDailyBreak = remainingDailyBreak,
                     checkpoints = listOf(settings.checkpoint1, settings.checkpoint2, settings.checkpoint3),
                     checkedSlots = checkedSlots,
                     onJumpFilter = { key -> filterKey = key; tab = Tab.ALL },
                     onGateClick = {
-                        if (gateLocked) showGateDialog = true
-                        else {
-                            store.setGateUnlock(settings.earnedBreakMinutes, "Ready", isOverride = false)
-                            refresh()
+                        when {
+                            breakRemainingMs > 0L -> {
+                                store.endBreakEarly()
+                                refresh()
+                            }
+                            urgentLocked -> showGateDialog = true
+                            remainingDailyBreak > 0 -> {
+                                store.startDailyBreak()
+                                refresh()
+                            }
                         }
                     },
-                    onCheckSlot = { slot -> store.markSlotChecked(slot); refresh() },
+                    onCheckSlot = { slot ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.markSlotChecked(slot)
+                        refresh()
+                    },
                     onEdit = { editingTask = it; showTaskDialog = true },
-                    onFocus = { task -> startFocus(task, 25) },
+                    onFocus = { task ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        startFocus(task, 25)
+                    },
                     onPlus15 = { task -> store.addMinutes(task.id, 15); refresh() },
-                    onDone = { task -> store.completeTask(task); refresh() },
+                    onDone = { task ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        store.completeTask(task)
+                        refresh()
+                    },
                     onDefer = { deferTask = it },
                     onAdd = { editingTask = null; showTaskDialog = true }
                 )
@@ -519,9 +618,12 @@ fun LockInApp(
 
                 Tab.SETUP -> SetupView(
                     settings = settings,
-                    syncing = syncing,
-                    syncNote = syncNote,
-                    onSyncNow = { runSync(showMessage = true) },
+                    updateStatus = updateStatus,
+                    updateBusy = updateBusy,
+                    updateProgress = updateProgress,
+                    hasUpdate = availableUpdate != null,
+                    onCheckUpdate = { checkUpdates(silent = false) },
+                    onInstallUpdate = { installAvailableUpdate() },
                     onSaveSettings = { updated ->
                         store.saveSettings(updated)
                         CheckpointScheduler.scheduleAll(context)
@@ -587,13 +689,14 @@ fun LockInApp(
 
     if (showGateDialog) {
         val waitSec = TaskEngine.overrideWaitSeconds(overridesToday)
+        val canSkip = TaskEngine.canOverrideToday(overridesToday)
         GatePauseDialog(
             waitSeconds = waitSec,
+            canSkip = canSkip,
             overridesToday = overridesToday,
             overdueCount = overdueCount,
             dangerCount = danger.size,
             topTasks = unclearedDanger.take(3),
-            earnedMinutes = settings.earnedBreakMinutes,
             onDismiss = { showGateDialog = false },
             onWork5m = {
                 val first = unclearedDanger.firstOrNull() ?: pending.firstOrNull()
@@ -601,7 +704,7 @@ fun LockInApp(
                 startFocus(first, 5)
             },
             onOverride = { reason ->
-                store.setGateUnlock(settings.earnedBreakMinutes, reason.ifBlank { "skip" }, isOverride = true)
+                store.startEmergencyOverride(reason)
                 showGateDialog = false
                 refresh()
             }
@@ -669,9 +772,11 @@ private fun RadarView(
     early: List<TaskItem>,
     staleDays: Int,
     gateLocked: Boolean,
+    urgentLocked: Boolean,
+    dailyExhausted: Boolean,
     unclearedCount: Int,
     breakRemainingMs: Long,
-    earnedMinutes: Int,
+    remainingDailyBreak: Int,
     checkpoints: List<String>,
     checkedSlots: Set<String>,
     onJumpFilter: (String) -> Unit,
@@ -698,12 +803,27 @@ private fun RadarView(
         }
 
         item {
-            val gateColor = if (gateLocked) LockColors.Danger else LockColors.Green
-            val gateBg = if (gateLocked) LockColors.DangerBg else LockColors.GreenBg
+            val gateColor = when {
+                breakRemainingMs > 0L -> LockColors.Amber
+                gateLocked -> LockColors.Danger
+                else -> LockColors.Green
+            }
+            val gateBg = when {
+                breakRemainingMs > 0L -> LockColors.AmberBg
+                gateLocked -> LockColors.DangerBg
+                else -> LockColors.GreenBg
+            }
             val title = when {
-                breakRemainingMs > 0 -> "Break · %02d:%02d".format(breakRemainingMs / 60000L, (breakRemainingMs % 60000L) / 1000L)
-                gateLocked -> "Locked · $unclearedCount urgent"
-                else -> "Ready"
+                breakRemainingMs > 0L -> "Break · %02d:%02d".format(breakRemainingMs / 60000L, (breakRemainingMs % 60000L) / 1000L)
+                urgentLocked -> "Locked · $unclearedCount urgent"
+                dailyExhausted -> "Break used today"
+                else -> "Ready · ${remainingDailyBreak}m left"
+            }
+            val actionLabel = when {
+                breakRemainingMs > 0L -> "End"
+                urgentLocked -> "Open?"
+                dailyExhausted -> "0m"
+                else -> "Use ${remainingDailyBreak}m"
             }
             Row(
                 modifier = Modifier
@@ -721,12 +841,13 @@ private fun RadarView(
                 }
                 OutlinedButton(
                     onClick = onGateClick,
+                    enabled = !dailyExhausted,
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, gateColor.copy(alpha = 0.45f)),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     modifier = Modifier.height(36.dp)
                 ) {
-                    Text(if (gateLocked) "Open?" else "${earnedMinutes}m", color = gateColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(actionLabel, color = if (dailyExhausted) LockColors.Muted else gateColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -1199,9 +1320,12 @@ private fun MiniMetric(label: String, value: String, color: Color) {
 @Composable
 private fun SetupView(
     settings: AppSettings,
-    syncing: Boolean,
-    syncNote: String,
-    onSyncNow: () -> Unit,
+    updateStatus: String,
+    updateBusy: Boolean,
+    updateProgress: Int,
+    hasUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onClearDone: () -> Unit,
     onStartTour: () -> Unit
@@ -1238,7 +1362,7 @@ private fun SetupView(
     var cp1 by remember(settings.checkpoint1) { mutableStateOf(settings.checkpoint1) }
     var cp2 by remember(settings.checkpoint2) { mutableStateOf(settings.checkpoint2) }
     var cp3 by remember(settings.checkpoint3) { mutableStateOf(settings.checkpoint3) }
-    var syncUrl by remember(settings.syncUrl) { mutableStateOf(settings.syncUrl) }
+    var updateToken by remember(settings.updateToken) { mutableStateOf(settings.updateToken) }
 
     Column(
         modifier = Modifier
@@ -1297,28 +1421,53 @@ private fun SetupView(
         Surface(color = LockColors.Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, LockColors.Border)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Laptop Sync", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LockColors.Text)
-                    if (syncNote.isNotBlank()) {
-                        Text(syncNote, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = if (syncNote == "Synced") LockColors.Green else LockColors.Muted)
-                    }
+                    Text("Updates", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LockColors.Text)
+                    Text(updateStatus, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = if (hasUpdate) LockColors.Green else LockColors.Muted)
+                }
+                if (updateBusy && updateProgress > 0) {
+                    LinearProgressIndicator(
+                        progress = { updateProgress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                        color = LockColors.Green,
+                        trackColor = LockColors.Surface3
+                    )
                 }
                 OutlinedTextField(
-                    value = syncUrl,
-                    onValueChange = { syncUrl = it },
-                    placeholder = { Text("http://10.170.212.21:4173", color = LockColors.Muted, fontSize = 13.sp) },
+                    value = updateToken,
+                    onValueChange = { updateToken = it },
+                    placeholder = { Text("GitHub token (private repo only)", color = LockColors.Muted, fontSize = 13.sp) },
                     singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { onSaveSettings(settings.copy(syncUrl = syncUrl.trim())); onSyncNow() },
-                        enabled = !syncing,
+                        onClick = {
+                            onSaveSettings(settings.copy(updateToken = updateToken.trim()))
+                            if (hasUpdate) onInstallUpdate() else onCheckUpdate()
+                        },
+                        enabled = !updateBusy,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = LockColors.Surface3, contentColor = LockColors.Text)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (hasUpdate) LockColors.Green else LockColors.Surface3,
+                            contentColor = if (hasUpdate) LockColors.Bg else LockColors.Text
+                        )
                     ) {
-                        Text(if (syncing) "Syncing…" else "Save & Sync", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (updateBusy) "Working…" else if (hasUpdate) "Install Update" else "Check Update",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (!AppUpdater.canInstall(context)) {
+                        OutlinedButton(
+                            onClick = { AppUpdater.openInstallPermissionSettings(context) },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, LockColors.BorderStrong)
+                        ) {
+                            Text("Allow", color = LockColors.TextSoft, fontSize = 13.sp)
+                        }
                     }
                 }
             }
@@ -1514,19 +1663,20 @@ private fun DeferDialog(task: TaskItem, onDismiss: () -> Unit, onConfirm: (Strin
 @Composable
 private fun GatePauseDialog(
     waitSeconds: Int,
+    canSkip: Boolean,
     overridesToday: Int,
     overdueCount: Int,
     dangerCount: Int,
     topTasks: List<TaskItem>,
-    earnedMinutes: Int,
     onDismiss: () -> Unit,
     onWork5m: () -> Unit,
     onOverride: (String) -> Unit
 ) {
-    var secondsLeft by remember(waitSeconds) { mutableIntStateOf(waitSeconds) }
+    var secondsLeft by remember(waitSeconds, canSkip) { mutableIntStateOf(if (canSkip) waitSeconds else 0) }
     var reason by remember { mutableStateOf("") }
 
-    LaunchedEffect(waitSeconds) {
+    LaunchedEffect(waitSeconds, canSkip) {
+        if (!canSkip) return@LaunchedEffect
         while (secondsLeft > 0) {
             delay(1000L)
             secondsLeft -= 1
@@ -1537,11 +1687,11 @@ private fun GatePauseDialog(
         onDismissRequest = onDismiss,
         containerColor = LockColors.Surface,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Pause First", fontWeight = FontWeight.ExtraBold, color = LockColors.Text) },
+        title = { Text(if (canSkip) "Pause First" else "No Skips Left", fontWeight = FontWeight.ExtraBold, color = LockColors.Text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "$overdueCount overdue · $dangerCount urgent" + if (overridesToday > 0) " · $overridesToday skipped" else "",
+                    "$overdueCount overdue · $dangerCount urgent · $overridesToday/${TaskEngine.MAX_OVERRIDES_PER_DAY} skips",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                     color = LockColors.Danger,
@@ -1550,21 +1700,34 @@ private fun GatePauseDialog(
                 topTasks.forEach { t ->
                     Text("• ${t.title}", fontSize = 13.sp, color = LockColors.TextSoft)
                 }
-                Text(secondsLeft.toString(), fontFamily = FontFamily.Monospace, fontSize = 42.sp, fontWeight = FontWeight.Bold, color = LockColors.Danger, modifier = Modifier.align(Alignment.CenterHorizontally))
-                LinearProgressIndicator(
-                    progress = { (waitSeconds - secondsLeft).toFloat() / waitSeconds.coerceAtLeast(1) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
-                    color = LockColors.Danger,
-                    trackColor = LockColors.Surface3
-                )
-                if (secondsLeft == 0) {
-                    OutlinedTextField(reason, { reason = it }, placeholder = { Text("Why open now?") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                if (canSkip) {
+                    Text(secondsLeft.toString(), fontFamily = FontFamily.Monospace, fontSize = 42.sp, fontWeight = FontWeight.Bold, color = LockColors.Danger, modifier = Modifier.align(Alignment.CenterHorizontally))
+                    LinearProgressIndicator(
+                        progress = { (waitSeconds - secondsLeft).toFloat() / waitSeconds.coerceAtLeast(1) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                        color = LockColors.Danger,
+                        trackColor = LockColors.Surface3
+                    )
+                    if (secondsLeft == 0) {
+                        OutlinedTextField(reason, { reason = it }, placeholder = { Text("Why open now?") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                    }
+                } else {
+                    Text("Finish 25m on each urgent task to earn your break.", fontSize = 13.sp, color = LockColors.Muted)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = { onOverride(reason) }, enabled = secondsLeft == 0) {
-                Text(if (secondsLeft > 0) "Wait ${secondsLeft}s" else "Open ${earnedMinutes}m", color = if (secondsLeft == 0) LockColors.Danger else LockColors.Muted)
+            if (canSkip) {
+                TextButton(onClick = { onOverride(reason) }, enabled = secondsLeft == 0) {
+                    Text(
+                        if (secondsLeft > 0) "Wait ${secondsLeft}s" else "Skip (${TaskEngine.OVERRIDE_WINDOW_MINUTES}m)",
+                        color = if (secondsLeft == 0) LockColors.Danger else LockColors.Muted
+                    )
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = LockColors.Muted)
+                }
             }
         },
         confirmButton = {
