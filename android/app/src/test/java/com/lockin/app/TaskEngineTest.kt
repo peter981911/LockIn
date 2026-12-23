@@ -99,4 +99,17 @@ class TaskEngineTest {
         assertFalse(TaskEngine.isUpdateAvailable(12, 12))
         assertFalse(TaskEngine.isUpdateAvailable(15, 12))
     }
+
+    @Test
+    fun dailyBreakAndOverrideCaps_preventInfiniteResets() {
+        assertEquals(30, TaskEngine.remainingDailyBreakMinutes(30, 0))
+        assertEquals(12, TaskEngine.remainingDailyBreakMinutes(30, 18))
+        assertEquals(0, TaskEngine.remainingDailyBreakMinutes(30, 30))
+        assertEquals(0, TaskEngine.remainingDailyBreakMinutes(30, 45))
+
+        assertTrue(TaskEngine.canOverrideToday(0))
+        assertTrue(TaskEngine.canOverrideToday(1))
+        assertFalse(TaskEngine.canOverrideToday(2))
+        assertFalse(TaskEngine.canOverrideToday(5))
+    }
 }

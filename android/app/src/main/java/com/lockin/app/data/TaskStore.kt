@@ -293,7 +293,6 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
         blockShorts = prefs.getBoolean("block_shorts", true),
         blockReddit = prefs.getBoolean("block_reddit", true),
         blockAllYouTubeWhenLocked = prefs.getBoolean("block_all_yt", false),
-        syncUrl = prefs.getString("sync_url", "") ?: "",
         updateToken = prefs.getString("update_token", "") ?: ""
     )
 
@@ -309,7 +308,6 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
             .putBoolean("block_shorts", s.blockShorts)
             .putBoolean("block_reddit", s.blockReddit)
             .putBoolean("block_all_yt", s.blockAllYouTubeWhenLocked)
-            .putString("sync_url", s.syncUrl.trim().trimEnd('/'))
             .putString("update_token", s.updateToken.trim())
             .apply()
         bumpStateVersion()
@@ -325,27 +323,106 @@ class TaskStore private constructor(context: Context) : SQLiteOpenHelper(context
 
     fun getGateUnlockUntilMs(): Long = prefs.getLong("gate_unlock_until", 0L)
 
-    fun setGateUnlock(minutes: Int, reason: String, isOverride: Boolean = false) {
-        val until = System.currentTimeMillis() + minutes * 60_000L
-        val editor = prefs.edit()
-            .putLong("gate_unlock_until", until)
-            .putString("gate_unlock_reason", reason)
-        if (isOverride) {
-            val today = TaskEngine.todayIso()
-            editor.putInt("override_count_$today", prefs.getInt("override_count_$today", 0) + 1)
+    fun getBreakUsedMinutesToday(): Int {
+        val today = TaskEngine.todayIso()
+        val stored = prefs.getInt("break_used_mins_$today", 0)
+        // If a previous break expired naturally without tapping End, finalize its elapsed minutes once.
+        val startedAt = prefs.getLong("break_started_at", 0L)
+        val startedDate = prefs.getString("break_started_date", "") ?: ""
+        val until = getGateUnlockUntilMs()
+        val now = System.currentTimeMillis()
+        if (startedAt > 0L && now >= until) {
+            val allocated = ((until - startedAt) / 60_000L).toInt().coerceAtLeast(1)
+            val targetDate = if (startedDate.isNotBlank()) startedDate else today
+            val updated = prefs.getInt("break_used_mins_$targetDate", 0) + allocated
+            prefs.edit()
+                .putInt("break_used_mins_$targetDate", updated)
+                .putLong("break_started_at", 0L)
+                .putLong("gate_unlock_until", 0L)
+                .apply()
+            bumpStateVersion()
+            return if (targetDate == today) updated else stored
         }
-        editor.apply()
-        bumpStateVersion()
+        return stored
     }
 
-    fun isGateLocked(): Boolean {
-        if (System.currentTimeMillis() < getGateUnlockUntilMs()) return false
+    fun getRemainingDailyBreakMinutes(): Int {
+        val budget = getSettings().earnedBreakMinutes
+        return TaskEngine.remainingDailyBreakMinutes(budget, getBreakUsedMinutesToday())
+    }
+
+    fun startDailyBreak(): Boolean {
+        val now = System.currentTimeMillis()
+        // Never allow resetting or extending an active break timer.
+        if (now < getGateUnlockUntilMs()) return false
+        // Must have cleared urgent tasks and still have daily budget left.
+        if (hasUnclearedUrgentTasks()) return false
+        val remaining = getRemainingDailyBreakMinutes()
+        if (remaining <= 0) return false
+        val today = TaskEngine.todayIso()
+        val until = now + remaining * 60_000L
+        prefs.edit()
+            .putLong("break_started_at", now)
+            .putString("break_started_date", today)
+            .putLong("gate_unlock_until", until)
+            .putString("gate_unlock_reason", "break")
+            .apply()
+        bumpStateVersion()
+        return true
+    }
+
+    fun endBreakEarly() {
+        val now = System.currentTimeMillis()
+        val startedAt = prefs.getLong("break_started_at", 0L)
+        val startedDate = prefs.getString("break_started_date", "") ?: TaskEngine.todayIso()
+        val until = getGateUnlockUntilMs()
+        if (startedAt > 0L && now < until) {
+            val usedNow = kotlin.math.ceil((now - startedAt) / 60_000.0).toInt().coerceAtLeast(1)
+            val total = prefs.getInt("break_used_mins_$startedDate", 0) + usedNow
+            prefs.edit()
+                .putInt("break_used_mins_$startedDate", total)
+                .putLong("break_started_at", 0L)
+                .putLong("gate_unlock_until", 0L)
+                .apply()
+            bumpStateVersion()
+        } else {
+            // Also finalizes expired break if any
+            getBreakUsedMinutesToday()
+        }
+    }
+
+    fun startEmergencyOverride(reason: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < getGateUnlockUntilMs()) return false
+        val today = TaskEngine.todayIso()
+        val overrides = prefs.getInt("override_count_$today", 0)
+        if (!TaskEngine.canOverrideToday(overrides)) return false
+        val grantMinutes = TaskEngine.OVERRIDE_WINDOW_MINUTES
+        val until = now + grantMinutes * 60_000L
+        prefs.edit()
+            .putInt("override_count_$today", overrides + 1)
+            .putLong("break_started_at", now)
+            .putString("break_started_date", today)
+            .putLong("gate_unlock_until", until)
+            .putString("gate_unlock_reason", reason.ifBlank { "skip" })
+            .apply()
+        bumpStateVersion()
+        return true
+    }
+
+    fun hasUnclearedUrgentTasks(): Boolean {
         val settings = getSettings()
         val pending = getAllTasks().filter { !it.done }
         return pending.any { task ->
             val info = TaskEngine.classify(task, settings.staleDays)
             info.zone == Zone.DANGER && TaskEngine.minutesLoggedToday(task) < settings.minWorkPerRedTask
         }
+    }
+
+    fun isGateLocked(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < getGateUnlockUntilMs()) return false
+        return hasUnclearedUrgentTasks() || getRemainingDailyBreakMinutes() <= 0
     }
 
     fun isTourDone(): Boolean = prefs.getBoolean("tour_done_v2", false)

@@ -51,7 +51,6 @@ data class AppSettings(
     val blockShorts: Boolean = true,
     val blockReddit: Boolean = true,
     val blockAllYouTubeWhenLocked: Boolean = false,
-    val syncUrl: String = "",
     val updateToken: String = ""
 )
 
@@ -120,11 +119,20 @@ object TaskEngine {
         }
     }
 
+    const val MAX_OVERRIDES_PER_DAY = 2
+    const val OVERRIDE_WINDOW_MINUTES = 10
+
     fun overrideWaitSeconds(overridesToday: Int): Int = when {
         overridesToday <= 0 -> 15
         overridesToday == 1 -> 30
         else -> 60
     }
+
+    fun canOverrideToday(overridesToday: Int): Boolean =
+        overridesToday < MAX_OVERRIDES_PER_DAY
+
+    fun remainingDailyBreakMinutes(dailyBudget: Int, usedMinutes: Int): Int =
+        max(0, dailyBudget - max(0, usedMinutes))
 
     fun computeStreak(activeDates: Set<String>, today: LocalDate = LocalDate.now()): Int {
         var cursor = if (todayIso(today) in activeDates) today else today.minusDays(1)
