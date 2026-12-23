@@ -6,4 +6,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_description"
     android:notificationTimeout="250"
-    android:packageNames="com.google.android.youtube,com.reddit.frontpage,com.rubenmayayo.reddit,ml.docilealligator.infinityforreddit,com.andrewshu.android.reddit" />
+    android:packageNames="com.google.android.youtube,com.reddit.frontpage,com.rubenmayayo.reddit,ml.docilealligator.infinityforreddit,com.andrewshu.android.reddit,com.android.chrome,com.brave.browser,com.microsoft.emmx,com.sec.android.app.sbrowser,org.mozilla.firefox,com.opera.browser,com.kiwibrowser.browser" />

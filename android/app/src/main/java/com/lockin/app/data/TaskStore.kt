@@ -5,12 +5,23 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.lockin.app.model.AppSettings
+import com.lockin.app.model.DayStat
 import com.lockin.app.model.TaskEngine
 import com.lockin.app.model.TaskItem
 import com.lockin.app.model.Zone
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 import java.util.UUID
 
-class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null, 1) {
+data class ActiveFocusSession(
+    val taskId: String?,
+    val taskTitle: String,
+    val presetMins: Int,
+    val endAtMs: Long
+)
+
+class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null, 2) {
 
     private val prefs = context.getSharedPreferences("lockin_prefs", Context.MODE_PRIVATE)
 
@@ -31,17 +42,25 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
                 today_minutes INTEGER NOT NULL,
                 today_date TEXT NOT NULL,
                 defer_count INTEGER NOT NULL,
-                last_defer_reason TEXT NOT NULL
+                last_defer_reason TEXT NOT NULL,
+                repeat_rule TEXT NOT NULL DEFAULT '',
+                deleted INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE tasks ADD COLUMN repeat_rule TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE tasks ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0") }
+        }
+    }
 
-    fun getAllTasks(): List<TaskItem> {
+    private fun readTasks(includeDeleted: Boolean): List<TaskItem> {
         val list = mutableListOf<TaskItem>()
-        readableDatabase.rawQuery("SELECT * FROM tasks", null).use { c ->
+        val sql = if (includeDeleted) "SELECT * FROM tasks" else "SELECT * FROM tasks WHERE deleted = 0"
+        readableDatabase.rawQuery(sql, null).use { c ->
             while (c.moveToNext()) {
                 list.add(
                     TaskItem(
@@ -58,13 +77,19 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
                         todayMinutes = c.getInt(c.getColumnIndexOrThrow("today_minutes")),
                         todayDate = c.getString(c.getColumnIndexOrThrow("today_date")),
                         deferCount = c.getInt(c.getColumnIndexOrThrow("defer_count")),
-                        lastDeferReason = c.getString(c.getColumnIndexOrThrow("last_defer_reason"))
+                        lastDeferReason = c.getString(c.getColumnIndexOrThrow("last_defer_reason")),
+                        repeatRule = c.getString(c.getColumnIndexOrThrow("repeat_rule")),
+                        deleted = c.getInt(c.getColumnIndexOrThrow("deleted")) == 1
                     )
                 )
             }
         }
         return list
     }
+
+    fun getAllTasks(): List<TaskItem> = readTasks(includeDeleted = false)
+
+    fun getAllTasksIncludingDeleted(): List<TaskItem> = readTasks(includeDeleted = true)
 
     fun upsertTask(task: TaskItem) {
         val cv = ContentValues().apply {
@@ -82,11 +107,19 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             put("today_date", task.todayDate)
             put("defer_count", task.deferCount)
             put("last_defer_reason", task.lastDeferReason)
+            put("repeat_rule", task.repeatRule)
+            put("deleted", if (task.deleted) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("tasks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun addTask(title: String, deadline: String, nextAction: String, category: String): TaskItem {
+    fun addTask(
+        title: String,
+        deadline: String,
+        nextAction: String,
+        category: String,
+        repeatRule: String = ""
+    ): TaskItem {
         val settings = getSettings()
         val now = System.currentTimeMillis()
         val item = TaskItem(
@@ -101,27 +134,68 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             createdAt = now,
             lastTouchedAt = now,
             todayMinutes = 0,
-            todayDate = TaskEngine.todayIso()
+            todayDate = TaskEngine.todayIso(),
+            repeatRule = repeatRule
         )
         upsertTask(item)
         return item
     }
 
+    fun completeTask(task: TaskItem): TaskItem? {
+        val now = System.currentTimeMillis()
+        val today = TaskEngine.todayIso()
+        upsertTask(task.copy(done = true, doneAt = now, lastTouchedAt = now))
+        val doneCount = prefs.getInt("done_count_$today", 0) + 1
+        prefs.edit().putInt("done_count_$today", doneCount).apply()
+
+        if (task.repeatRule == "daily" || task.repeatRule == "weekly") {
+            val nextDue = TaskEngine.nextRepeatDate(task.deadline, task.repeatRule)
+            val nextEarly = if (nextDue.isNotBlank()) {
+                TaskEngine.computeInternalDate(nextDue, getSettings().bufferPercent)
+            } else ""
+            val respawn = task.copy(
+                id = UUID.randomUUID().toString(),
+                deadline = nextDue,
+                internalDate = nextEarly,
+                done = false,
+                doneAt = 0L,
+                createdAt = now,
+                lastTouchedAt = now,
+                todayMinutes = 0,
+                todayDate = today,
+                deferCount = 0,
+                lastDeferReason = ""
+            )
+            upsertTask(respawn)
+            return respawn
+        }
+        return null
+    }
+
+    fun reopenTask(task: TaskItem) {
+        upsertTask(task.copy(done = false, doneAt = 0L, lastTouchedAt = System.currentTimeMillis()))
+    }
+
     fun deleteTask(id: String) {
-        writableDatabase.delete("tasks", "id = ?", arrayOf(id))
+        val existing = getAllTasksIncludingDeleted().find { it.id == id } ?: return
+        upsertTask(existing.copy(deleted = true, lastTouchedAt = System.currentTimeMillis()))
     }
 
     fun clearCompleted() {
-        writableDatabase.delete("tasks", "done = 1", null)
+        val now = System.currentTimeMillis()
+        getAllTasks().filter { it.done }.forEach {
+            upsertTask(it.copy(deleted = true, lastTouchedAt = now))
+        }
     }
 
     fun addMinutes(taskId: String?, minutes: Int) {
+        val safeMins = minutes.coerceAtLeast(1)
         val today = TaskEngine.todayIso()
-        val totalToday = prefs.getInt("focus_mins_$today", 0) + minutes
+        val totalToday = prefs.getInt("focus_mins_$today", 0) + safeMins
         prefs.edit().putInt("focus_mins_$today", totalToday).apply()
         if (taskId == null) return
         val existing = getAllTasks().find { it.id == taskId } ?: return
-        val newMins = if (existing.todayDate == today) existing.todayMinutes + minutes else minutes
+        val newMins = if (existing.todayDate == today) existing.todayMinutes + safeMins else safeMins
         upsertTask(
             existing.copy(
                 todayMinutes = newMins,
@@ -134,6 +208,60 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
     fun getFocusedMinutesToday(): Int =
         prefs.getInt("focus_mins_${TaskEngine.todayIso()}", 0)
 
+    fun getOverridesToday(): Int =
+        prefs.getInt("override_count_${TaskEngine.todayIso()}", 0)
+
+    fun getWeekStats(): List<DayStat> {
+        val today = LocalDate.now()
+        return (6 downTo 0).map { offset ->
+            val day = today.minusDays(offset.toLong())
+            val iso = TaskEngine.todayIso(day)
+            val label = day.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault())
+            DayStat(
+                date = iso,
+                label = label,
+                focusMinutes = prefs.getInt("focus_mins_$iso", 0),
+                completed = prefs.getInt("done_count_$iso", 0),
+                overrides = prefs.getInt("override_count_$iso", 0)
+            )
+        }
+    }
+
+    fun getStreak(): Int {
+        val today = LocalDate.now()
+        val active = mutableSetOf<String>()
+        for (offset in 0..90) {
+            val iso = TaskEngine.todayIso(today.minusDays(offset.toLong()))
+            val mins = prefs.getInt("focus_mins_$iso", 0)
+            val done = prefs.getInt("done_count_$iso", 0)
+            if (mins > 0 || done > 0) active.add(iso)
+        }
+        return TaskEngine.computeStreak(active, today)
+    }
+
+    // Active focus session (persists across backgrounding & screen-off)
+    fun saveActiveFocus(taskId: String?, taskTitle: String, presetMins: Int, endAtMs: Long) {
+        prefs.edit()
+            .putString("focus_task_id", taskId ?: "")
+            .putString("focus_task_title", taskTitle)
+            .putInt("focus_preset_mins", presetMins)
+            .putLong("focus_end_at", endAtMs)
+            .apply()
+    }
+
+    fun getActiveFocus(): ActiveFocusSession? {
+        val endAt = prefs.getLong("focus_end_at", 0L)
+        if (endAt <= 0L) return null
+        val id = prefs.getString("focus_task_id", "")?.takeIf { it.isNotBlank() }
+        val title = prefs.getString("focus_task_title", "") ?: "Focus"
+        val preset = prefs.getInt("focus_preset_mins", 25)
+        return ActiveFocusSession(id, title, preset, endAt)
+    }
+
+    fun clearActiveFocus() {
+        prefs.edit().putLong("focus_end_at", 0L).apply()
+    }
+
     fun getSettings(): AppSettings = AppSettings(
         checkpoint1 = prefs.getString("cp1", "08:30") ?: "08:30",
         checkpoint2 = prefs.getString("cp2", "14:00") ?: "14:00",
@@ -144,7 +272,8 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
         earnedBreakMinutes = prefs.getInt("earned_break", 30),
         blockShorts = prefs.getBoolean("block_shorts", true),
         blockReddit = prefs.getBoolean("block_reddit", true),
-        blockAllYouTubeWhenLocked = prefs.getBoolean("block_all_yt", false)
+        blockAllYouTubeWhenLocked = prefs.getBoolean("block_all_yt", false),
+        syncUrl = prefs.getString("sync_url", "") ?: ""
     )
 
     fun saveSettings(s: AppSettings) {
@@ -159,6 +288,7 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
             .putBoolean("block_shorts", s.blockShorts)
             .putBoolean("block_reddit", s.blockReddit)
             .putBoolean("block_all_yt", s.blockAllYouTubeWhenLocked)
+            .putString("sync_url", s.syncUrl.trim().trimEnd('/'))
             .apply()
     }
 
@@ -172,15 +302,17 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
 
     fun getGateUnlockUntilMs(): Long = prefs.getLong("gate_unlock_until", 0L)
 
-    fun setGateUnlock(minutes: Int, reason: String) {
+    fun setGateUnlock(minutes: Int, reason: String, isOverride: Boolean = false) {
         val until = System.currentTimeMillis() + minutes * 60_000L
-        prefs.edit()
+        val editor = prefs.edit()
             .putLong("gate_unlock_until", until)
             .putString("gate_unlock_reason", reason)
-            .apply()
+        if (isOverride) {
+            val today = TaskEngine.todayIso()
+            editor.putInt("override_count_$today", prefs.getInt("override_count_$today", 0) + 1)
+        }
+        editor.apply()
     }
-
-    fun getGateUnlockReason(): String = prefs.getString("gate_unlock_reason", "") ?: ""
 
     fun isGateLocked(): Boolean {
         if (System.currentTimeMillis() < getGateUnlockUntilMs()) return false
@@ -192,9 +324,9 @@ class TaskStore(context: Context) : SQLiteOpenHelper(context, "lockin.db", null,
         }
     }
 
-    fun isTourDone(): Boolean = prefs.getBoolean("tour_done_v1", false)
+    fun isTourDone(): Boolean = prefs.getBoolean("tour_done_v2", false)
 
     fun setTourDone(done: Boolean) {
-        prefs.edit().putBoolean("tour_done_v1", done).apply()
+        prefs.edit().putBoolean("tour_done_v2", done).apply()
     }
 }

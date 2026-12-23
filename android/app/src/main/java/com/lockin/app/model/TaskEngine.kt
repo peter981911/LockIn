@@ -25,7 +25,9 @@ data class TaskItem(
     val todayMinutes: Int = 0,
     val todayDate: String = "",
     val deferCount: Int = 0,
-    val lastDeferReason: String = ""
+    val lastDeferReason: String = "",
+    val repeatRule: String = "", // "", "daily", "weekly"
+    val deleted: Boolean = false
 )
 
 data class TaskClassification(
@@ -48,14 +50,23 @@ data class AppSettings(
     val earnedBreakMinutes: Int = 30,
     val blockShorts: Boolean = true,
     val blockReddit: Boolean = true,
-    val blockAllYouTubeWhenLocked: Boolean = false
+    val blockAllYouTubeWhenLocked: Boolean = false,
+    val syncUrl: String = ""
+)
+
+data class DayStat(
+    val date: String,
+    val label: String,
+    val focusMinutes: Int,
+    val completed: Int,
+    val overrides: Int
 )
 
 object TaskEngine {
     private val ISO_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
     private val SHORT_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM")
 
-    fun todayIso(): String = LocalDate.now().format(ISO_FMT)
+    fun todayIso(today: LocalDate = LocalDate.now()): String = today.format(ISO_FMT)
 
     fun parseDate(iso: String): LocalDate? =
         if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(iso)) {
@@ -67,21 +78,25 @@ object TaskEngine {
     fun formatShort(iso: String): String =
         parseDate(iso)?.format(SHORT_FMT) ?: ""
 
-    fun daysUntil(iso: String): Int? {
+    fun daysUntil(iso: String, today: LocalDate = LocalDate.now()): Int? {
         val target = parseDate(iso) ?: return null
-        return ChronoUnit.DAYS.between(LocalDate.now(), target).toInt()
+        return ChronoUnit.DAYS.between(today, target).toInt()
     }
 
-    fun daysSince(epochMs: Long): Int {
+    fun daysSince(epochMs: Long, today: LocalDate = LocalDate.now()): Int {
         if (epochMs <= 0L) return 0
         val then = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
-        return max(0, ChronoUnit.DAYS.between(then, LocalDate.now()).toInt())
+        return max(0, ChronoUnit.DAYS.between(then, today).toInt())
     }
 
-    fun computeInternalDate(deadlineIso: String, bufferPercent: Int): String {
+    fun computeInternalDate(
+        deadlineIso: String,
+        bufferPercent: Int,
+        today: LocalDate = LocalDate.now()
+    ): String {
         val due = parseDate(deadlineIso) ?: return ""
-        val daysOut = ChronoUnit.DAYS.between(LocalDate.now(), due).toInt()
-        if (daysOut <= 1) return todayIso()
+        val daysOut = ChronoUnit.DAYS.between(today, due).toInt()
+        if (daysOut <= 1) return todayIso(today)
         var buffer = ceil(daysOut * (bufferPercent / 100.0)).toInt()
         if (daysOut in 2..3) buffer = max(1, buffer)
         if (daysOut in 4..7) buffer = max(2, buffer)
@@ -90,13 +105,47 @@ object TaskEngine {
         return due.minusDays(buffer.toLong()).format(ISO_FMT)
     }
 
-    fun minutesLoggedToday(task: TaskItem): Int =
-        if (task.todayDate == todayIso()) task.todayMinutes else 0
+    fun nextRepeatDate(
+        deadlineIso: String,
+        repeatRule: String,
+        today: LocalDate = LocalDate.now()
+    ): String {
+        val current = parseDate(deadlineIso)
+        val anchor = if (current != null && current.isAfter(today)) current else today
+        return when (repeatRule.lowercase()) {
+            "daily" -> anchor.plusDays(1).format(ISO_FMT)
+            "weekly" -> anchor.plusDays(7).format(ISO_FMT)
+            else -> ""
+        }
+    }
 
-    fun classify(task: TaskItem, staleDays: Int): TaskClassification {
-        val realDays = daysUntil(task.deadline)
-        val earlyDays = daysUntil(task.internalDate)
-        val untouched = daysSince(task.lastTouchedAt)
+    fun overrideWaitSeconds(overridesToday: Int): Int = when {
+        overridesToday <= 0 -> 15
+        overridesToday == 1 -> 30
+        else -> 60
+    }
+
+    fun computeStreak(activeDates: Set<String>, today: LocalDate = LocalDate.now()): Int {
+        var cursor = if (todayIso(today) in activeDates) today else today.minusDays(1)
+        var streak = 0
+        while (todayIso(cursor) in activeDates) {
+            streak += 1
+            cursor = cursor.minusDays(1)
+        }
+        return streak
+    }
+
+    fun minutesLoggedToday(task: TaskItem, today: LocalDate = LocalDate.now()): Int =
+        if (task.todayDate == todayIso(today)) task.todayMinutes else 0
+
+    fun classify(
+        task: TaskItem,
+        staleDays: Int,
+        today: LocalDate = LocalDate.now()
+    ): TaskClassification {
+        val realDays = daysUntil(task.deadline, today)
+        val earlyDays = daysUntil(task.internalDate, today)
+        val untouched = daysSince(task.lastTouchedAt, today)
         val isOverdue = !task.done && realDays != null && realDays < 0
         val isEarlyReached = !task.done && earlyDays != null && earlyDays <= 0
         val isStale = !task.done && untouched >= staleDays
@@ -111,14 +160,18 @@ object TaskEngine {
         return TaskClassification(realDays, earlyDays, untouched, isOverdue, isEarlyReached, isStale, zone)
     }
 
-    fun sortedTasks(tasks: List<TaskItem>, staleDays: Int): List<TaskItem> {
+    fun sortedTasks(
+        tasks: List<TaskItem>,
+        staleDays: Int,
+        today: LocalDate = LocalDate.now()
+    ): List<TaskItem> {
         val rank = mapOf(Zone.DANGER to 0, Zone.EARLY to 1, Zone.LATER to 2, Zone.DONE to 3)
         return tasks.sortedWith(
             compareBy<TaskItem>(
-                { rank[classify(it, staleDays).zone] ?: 3 },
-                { if (classify(it, staleDays).isOverdue) 0 else 1 },
-                { classify(it, staleDays).realDays ?: 9999 },
-                { -classify(it, staleDays).untouchedDays }
+                { rank[classify(it, staleDays, today).zone] ?: 3 },
+                { if (classify(it, staleDays, today).isOverdue) 0 else 1 },
+                { classify(it, staleDays, today).realDays ?: 9999 },
+                { -classify(it, staleDays, today).untouchedDays }
             )
         )
     }

@@ -1,0 +1,95 @@
+package com.lockin.app
+
+import com.lockin.app.model.TaskEngine
+import com.lockin.app.model.TaskItem
+import com.lockin.app.model.Zone
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+class TaskEngineTest {
+
+    private val today = LocalDate.of(2026, 12, 23)
+
+    private fun epochFor(date: LocalDate): Long =
+        date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    @Test
+    fun computeInternalDate_appliesBufferAndCapsAtSevenDays() {
+        assertEquals("2026-12-23", TaskEngine.computeInternalDate("2026-12-23", 30, today))
+        assertEquals("2026-12-23", TaskEngine.computeInternalDate("2026-12-24", 30, today))
+        assertEquals("2026-12-24", TaskEngine.computeInternalDate("2026-12-25", 30, today))
+        assertEquals("2026-12-26", TaskEngine.computeInternalDate("2026-12-28", 30, today))
+        assertEquals("2027-01-15", TaskEngine.computeInternalDate("2027-01-22", 30, today))
+        assertEquals("", TaskEngine.computeInternalDate("not-a-date", 30, today))
+    }
+
+    @Test
+    fun classify_identifiesOverdueEarlyLaterStaleAndDone() {
+        val freshTouch = epochFor(today)
+        val staleTouch = epochFor(today.minusDays(4))
+
+        val overdue = TaskItem("1", "Late", deadline = "2026-12-21", lastTouchedAt = freshTouch)
+        assertTrue(TaskEngine.classify(overdue, 3, today).isOverdue)
+        assertEquals(Zone.DANGER, TaskEngine.classify(overdue, 3, today).zone)
+
+        val soon = TaskItem("2", "Soon", deadline = "2026-12-29", internalDate = "2026-12-27", lastTouchedAt = freshTouch)
+        assertEquals(Zone.EARLY, TaskEngine.classify(soon, 3, today).zone)
+
+        val later = TaskItem("3", "Later", deadline = "2027-01-10", internalDate = "2027-01-04", lastTouchedAt = freshTouch)
+        assertEquals(Zone.LATER, TaskEngine.classify(later, 3, today).zone)
+
+        val stale = TaskItem("4", "Idle", deadline = "2027-01-10", internalDate = "2027-01-04", lastTouchedAt = staleTouch)
+        assertTrue(TaskEngine.classify(stale, 3, today).isStale)
+        assertEquals(Zone.DANGER, TaskEngine.classify(stale, 3, today).zone)
+
+        val finished = overdue.copy(done = true)
+        assertFalse(TaskEngine.classify(finished, 3, today).isOverdue)
+        assertEquals(Zone.DONE, TaskEngine.classify(finished, 3, today).zone)
+    }
+
+    @Test
+    fun sortedTasks_ordersDangerThenEarlyThenLaterThenDone() {
+        val fresh = epochFor(today)
+        val list = listOf(
+            TaskItem("d", "Done", deadline = "2026-12-20", done = true, lastTouchedAt = fresh),
+            TaskItem("l", "Later", deadline = "2027-01-10", internalDate = "2027-01-04", lastTouchedAt = fresh),
+            TaskItem("e", "Early", deadline = "2026-12-29", internalDate = "2026-12-27", lastTouchedAt = fresh),
+            TaskItem("u", "Urgent", deadline = "2026-12-24", internalDate = "2026-12-23", lastTouchedAt = fresh),
+            TaskItem("o", "Overdue", deadline = "2026-12-20", lastTouchedAt = fresh)
+        )
+        assertEquals(listOf("o", "u", "e", "l", "d"), TaskEngine.sortedTasks(list, 3, today).map { it.id })
+    }
+
+    @Test
+    fun nextRepeatDate_movesDailyAndWeeklyForward() {
+        assertEquals("2026-12-24", TaskEngine.nextRepeatDate("2026-12-23", "daily", today))
+        assertEquals("2026-12-24", TaskEngine.nextRepeatDate("2026-12-10", "daily", today))
+        assertEquals("2026-12-30", TaskEngine.nextRepeatDate("2026-12-23", "weekly", today))
+        assertEquals("2027-01-02", TaskEngine.nextRepeatDate("2026-12-26", "weekly", today))
+        assertEquals("", TaskEngine.nextRepeatDate("2026-12-23", "", today))
+    }
+
+    @Test
+    fun overrideWaitSeconds_escalatesWithCap() {
+        assertEquals(15, TaskEngine.overrideWaitSeconds(0))
+        assertEquals(30, TaskEngine.overrideWaitSeconds(1))
+        assertEquals(60, TaskEngine.overrideWaitSeconds(2))
+        assertEquals(60, TaskEngine.overrideWaitSeconds(5))
+    }
+
+    @Test
+    fun computeStreak_countsConsecutiveDaysIncludingYesterdayFallback() {
+        val activeToday = setOf("2026-12-23", "2026-12-22", "2026-12-21")
+        assertEquals(3, TaskEngine.computeStreak(activeToday, today))
+
+        val activeUntilYesterday = setOf("2026-12-22", "2026-12-21")
+        assertEquals(2, TaskEngine.computeStreak(activeUntilYesterday, today))
+
+        val broken = setOf("2026-12-20", "2026-12-19")
+        assertEquals(0, TaskEngine.computeStreak(broken, today))
+    }
+}
