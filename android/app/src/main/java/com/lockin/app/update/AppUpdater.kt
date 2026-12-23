@@ -93,7 +93,8 @@ object AppUpdater {
                 val a = assets.getJSONObject(i)
                 when (a.optString("name")) {
                     "version.json" -> versionUrl = a.optString("url")
-                    "app-debug.apk" -> apkApiUrl = a.optString("url")
+                    "app-release.apk" -> apkApiUrl = a.optString("url")
+                    "app-debug.apk" -> if (apkApiUrl.isBlank()) apkApiUrl = a.optString("url")
                 }
             }
 

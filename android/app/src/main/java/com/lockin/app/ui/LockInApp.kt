@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,10 +81,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -92,16 +95,17 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.lockin.app.BuildConfig
 import com.lockin.app.alarms.CheckpointScheduler
 import com.lockin.app.alarms.FocusAlarmScheduler
 import com.lockin.app.blocker.DistractionBlockerService
 import com.lockin.app.data.TaskStore
 import com.lockin.app.model.AppSettings
 import com.lockin.app.model.DayStat
+import com.lockin.app.model.FocusLogEntry
 import com.lockin.app.model.TaskEngine
 import com.lockin.app.model.TaskItem
 import com.lockin.app.model.Zone
-import com.lockin.app.BuildConfig
 import com.lockin.app.update.AppUpdater
 import com.lockin.app.update.UpdateInfo
 import com.lockin.app.widget.LockInWidgetProvider
@@ -117,13 +121,15 @@ private enum class Tab(val label: String) {
 
 private data class TourStep(val tab: Tab, val title: String, val body: String)
 
+private data class InstalledAppItem(val packageName: String, val label: String)
+
 private val TOUR_STEPS = listOf(
-    TourStep(Tab.RADAR, "Welcome to LockIn", "Keep pending tasks visible, finish before deadlines, and stay off Shorts and Reddit."),
-    TourStep(Tab.RADAR, "Live Counts", "Urgent covers overdue, due in 3 days, or idle tasks. Tap any number to filter."),
-    TourStep(Tab.RADAR, "Focus Gate", "Your daily break budget for Shorts and Reddit. Once today's minutes run out, it locks until tomorrow."),
-    TourStep(Tab.ALL, "All Tasks", "Search or filter Open, Urgent, Soon, Later, and Done. Repeating tasks renew automatically."),
-    TourStep(Tab.FOCUS, "Timer & Streak", "Timer finishes with an alarm even when your screen is off. Track your 7-day rhythm below."),
-    TourStep(Tab.SETUP, "Quick Setup", "Turn on permissions, blocking rules, daily check-ins, and built-in updates here.")
+    TourStep(Tab.RADAR, "Welcome to LockIn", "Keep pending tasks visible, finish before deadlines, and stay off distractions."),
+    TourStep(Tab.RADAR, "Pin One First Task", "Tap ••• → Pin on any task to lock it at the top as your #1 focus."),
+    TourStep(Tab.RADAR, "Focus Gate", "Your daily break budget for Shorts, Reddit, and blocked apps. Once used up, it locks until tomorrow."),
+    TourStep(Tab.ALL, "Smart Capture", "Share text from any app straight to LockIn, use the Quick Settings tile, or type \"Lab report fri\"."),
+    TourStep(Tab.FOCUS, "Timer & Journal", "Alarms ring even with your screen off. Log one line on what you finished or learned."),
+    TourStep(Tab.SETUP, "Protection & Backup", "Pick custom apps to block, enable optional Strict Mode, export JSON backups, and update in-app.")
 )
 
 @Composable
@@ -131,6 +137,8 @@ fun LockInApp(
     store: TaskStore,
     blockedBanner: String?,
     openAddTrigger: Int,
+    sharedText: String,
+    onConsumeSharedText: () -> Unit,
     onClearBlockedBanner: () -> Unit,
     onKeepScreenOn: (Boolean) -> Unit
 ) {
@@ -144,25 +152,33 @@ fun LockInApp(
     var focusedToday by remember { mutableIntStateOf(store.getFocusedMinutesToday()) }
     var overridesToday by remember { mutableIntStateOf(store.getOverridesToday()) }
     var weekStats by remember { mutableStateOf(store.getWeekStats()) }
+    var recentLogs by remember { mutableStateOf(store.getRecentFocusLogs(12)) }
     var streak by remember { mutableIntStateOf(store.getStreak()) }
     var gateUnlockUntil by remember { mutableLongStateOf(store.getGateUnlockUntilMs()) }
     var remainingDailyBreak by remember { mutableIntStateOf(store.getRemainingDailyBreakMinutes()) }
+    var strictUnlockAt by remember { mutableLongStateOf(store.getStrictUnlockAtMs()) }
+
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateStatus by remember { mutableStateOf("v${BuildConfig.VERSION_NAME}") }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
+    var backupNote by remember { mutableStateOf("") }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var filterKey by remember { mutableStateOf("open") }
     var searchQuery by remember { mutableStateOf("") }
 
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
+    var prefillTitle by remember { mutableStateOf("") }
     var showTaskDialog by remember { mutableStateOf(false) }
     var deferTask by remember { mutableStateOf<TaskItem?>(null) }
     var showGateDialog by remember { mutableStateOf(false) }
+    var showNightReset by remember { mutableStateOf(false) }
+    var pendingLogEntry by remember { mutableStateOf<FocusLogEntry?>(null) }
+    var showAppPicker by remember { mutableStateOf(false) }
     var tourStep by remember { mutableIntStateOf(if (store.isTourDone()) -1 else 0) }
 
-    // Focus timer state (restores seamlessly if phone locked/closed mid-session)
+    // Focus timer state
     var focusTaskId by remember { mutableStateOf<String?>(null) }
     var focusPresetMins by remember { mutableIntStateOf(25) }
     var focusRemainingSec by remember { mutableIntStateOf(25 * 60) }
@@ -176,9 +192,11 @@ fun LockInApp(
         focusedToday = store.getFocusedMinutesToday()
         overridesToday = store.getOverridesToday()
         weekStats = store.getWeekStats()
+        recentLogs = store.getRecentFocusLogs(12)
         streak = store.getStreak()
         gateUnlockUntil = store.getGateUnlockUntilMs()
         remainingDailyBreak = store.getRemainingDailyBreakMinutes()
+        strictUnlockAt = store.getStrictUnlockAtMs()
         LockInWidgetProvider.updateAll(context)
     }
 
@@ -200,12 +218,12 @@ fun LockInApp(
             focusRemainingSec = left
             focusRunning = true
         } else {
-            // Completed while app was closed (in case alarm was delayed)
-            store.addMinutes(active.taskId, active.presetMins)
+            val entry = store.addMinutes(active.taskId, active.presetMins)
             store.clearActiveFocus()
             FocusAlarmScheduler.cancel(context)
             focusRunning = false
             focusRemainingSec = focusPresetMins * 60
+            pendingLogEntry = entry
             refresh()
         }
     }
@@ -234,13 +252,6 @@ fun LockInApp(
         focusRemainingSec = focusPresetMins * 60
         store.clearActiveFocus()
         FocusAlarmScheduler.cancel(context)
-    }
-
-    LaunchedEffect(openAddTrigger) {
-        if (openAddTrigger > 0) {
-            editingTask = null
-            showTaskDialog = true
-        }
     }
 
     fun checkUpdates(silent: Boolean = false) {
@@ -288,6 +299,50 @@ fun LockInApp(
         }
     }
 
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val data = store.exportBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(data.toByteArray(Charsets.UTF_8))
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            backupNote = if (ok) "Exported" else "Export failed"
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val count = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: return@runCatching -1
+                    store.importBackupJson(raw)
+                }.getOrDefault(-1)
+            }
+            if (count >= 0) {
+                backupNote = "Imported $count"
+                refresh()
+            } else {
+                backupNote = "Invalid file"
+            }
+        }
+    }
+
+    LaunchedEffect(openAddTrigger) {
+        if (openAddTrigger > 0) {
+            editingTask = null
+            prefillTitle = sharedText
+            if (sharedText.isNotBlank()) onConsumeSharedText()
+            showTaskDialog = true
+        }
+    }
+
     LaunchedEffect(Unit) {
         restoreFocusState()
         checkUpdates(silent = true)
@@ -295,9 +350,7 @@ fun LockInApp(
         while (true) {
             nowMs = System.currentTimeMillis()
             val onBreakNow = store.getGateUnlockUntilMs() > nowMs
-            if (wasOnBreak && !onBreakNow) {
-                refresh()
-            }
+            if (wasOnBreak && !onBreakNow) refresh()
             wasOnBreak = onBreakNow
             delay(1000L)
         }
@@ -325,8 +378,9 @@ fun LockInApp(
                 focusRunning = false
                 FocusAlarmScheduler.cancel(context)
                 if (store.getActiveFocus() != null) {
-                    store.addMinutes(focusTaskId, focusPresetMins)
+                    val entry = store.addMinutes(focusTaskId, focusPresetMins)
                     store.clearActiveFocus()
+                    pendingLogEntry = entry
                 }
                 refresh()
                 focusRemainingSec = focusPresetMins * 60
@@ -339,12 +393,16 @@ fun LockInApp(
     val pending = remember(tasks, settings.staleDays) {
         TaskEngine.sortedTasks(tasks.filter { !it.done }, settings.staleDays)
     }
+    val pinnedTask = remember(pending) { pending.firstOrNull { it.pinned } }
     val done = remember(tasks) { tasks.filter { it.done }.sortedByDescending { it.doneAt } }
     val danger = remember(pending, settings.staleDays) {
+        pending.filter { !it.pinned && TaskEngine.classify(it, settings.staleDays).zone == Zone.DANGER }
+    }
+    val allDanger = remember(pending, settings.staleDays) {
         pending.filter { TaskEngine.classify(it, settings.staleDays).zone == Zone.DANGER }
     }
     val early = remember(pending, settings.staleDays) {
-        pending.filter { TaskEngine.classify(it, settings.staleDays).zone == Zone.EARLY }
+        pending.filter { !it.pinned && TaskEngine.classify(it, settings.staleDays).zone == Zone.EARLY }
     }
     val later = remember(pending, settings.staleDays) {
         pending.filter { TaskEngine.classify(it, settings.staleDays).zone == Zone.LATER }
@@ -355,13 +413,14 @@ fun LockInApp(
     val staleCount = remember(pending, settings.staleDays) {
         pending.count { TaskEngine.classify(it, settings.staleDays).isStale }
     }
-    val unclearedDanger = remember(danger, settings.minWorkPerRedTask) {
-        danger.filter { TaskEngine.minutesLoggedToday(it) < settings.minWorkPerRedTask }
+    val unclearedDanger = remember(allDanger, settings.minWorkPerRedTask) {
+        allDanger.filter { TaskEngine.minutesLoggedToday(it) < settings.minWorkPerRedTask }
     }
     val breakRemainingMs = (gateUnlockUntil - nowMs).coerceAtLeast(0L)
     val urgentLocked = unclearedDanger.isNotEmpty()
     val dailyExhausted = !urgentLocked && breakRemainingMs == 0L && remainingDailyBreak <= 0
     val gateLocked = breakRemainingMs == 0L && (urgentLocked || dailyExhausted)
+    val strictRuleLocked = settings.strictMode && !(strictUnlockAt > 0L && nowMs >= strictUnlockAt)
 
     LaunchedEffect(pending) {
         if (focusTaskId == null || pending.none { it.id == focusTaskId }) {
@@ -401,7 +460,7 @@ fun LockInApp(
                         Icon(Icons.Default.Info, contentDescription = "Tour", tint = LockColors.TextSoft, modifier = Modifier.size(17.dp))
                     }
                     Button(
-                        onClick = { editingTask = null; showTaskDialog = true },
+                        onClick = { editingTask = null; prefillTitle = ""; showTaskDialog = true },
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 15.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = LockColors.Text, contentColor = LockColors.Bg),
@@ -415,7 +474,7 @@ fun LockInApp(
         floatingActionButton = {
             if (tab == Tab.RADAR || tab == Tab.ALL) {
                 FloatingActionButton(
-                    onClick = { editingTask = null; showTaskDialog = true },
+                    onClick = { editingTask = null; prefillTitle = ""; showTaskDialog = true },
                     containerColor = LockColors.Text,
                     contentColor = LockColors.Bg,
                     shape = CircleShape,
@@ -479,12 +538,7 @@ fun LockInApp(
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
-                    Text(
-                        if (updateBusy) "…" else "Install",
-                        color = LockColors.Text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
+                    Text(if (updateBusy) "…" else "Install", color = LockColors.Text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
 
@@ -508,10 +562,11 @@ fun LockInApp(
 
             when (tab) {
                 Tab.RADAR -> RadarView(
-                    dangerCount = danger.size,
+                    dangerCount = allDanger.size,
                     overdueCount = overdueCount,
                     staleCount = staleCount,
                     pendingCount = pending.size,
+                    pinnedTask = pinnedTask,
                     danger = danger,
                     early = early,
                     staleDays = settings.staleDays,
@@ -540,27 +595,36 @@ fun LockInApp(
                     onCheckSlot = { slot ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.markSlotChecked(slot)
+                        if (slot == settings.checkpoint3) showNightReset = true
                         refresh()
                     },
-                    onEdit = { editingTask = it; showTaskDialog = true },
+                    onEdit = { editingTask = it; prefillTitle = ""; showTaskDialog = true },
                     onFocus = { task ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         startFocus(task, 25)
                     },
-                    onPlus15 = { task -> store.addMinutes(task.id, 15); refresh() },
+                    onPlus15 = { task ->
+                        pendingLogEntry = store.addMinutes(task.id, 15)
+                        refresh()
+                    },
                     onDone = { task ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         store.completeTask(task)
                         refresh()
                     },
+                    onPinToggle = { task ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.pinSingleTask(if (task.pinned) null else task.id)
+                        refresh()
+                    },
                     onDefer = { deferTask = it },
-                    onAdd = { editingTask = null; showTaskDialog = true }
+                    onAdd = { editingTask = null; prefillTitle = ""; showTaskDialog = true }
                 )
 
                 Tab.ALL -> AllTasksView(
                     pending = pending,
-                    danger = danger,
-                    early = early,
+                    danger = allDanger,
+                    early = pending.filter { TaskEngine.classify(it, settings.staleDays).zone == Zone.EARLY },
                     later = later,
                     done = done,
                     filterKey = filterKey,
@@ -568,11 +632,18 @@ fun LockInApp(
                     staleDays = settings.staleDays,
                     onFilterChange = { filterKey = it },
                     onSearchChange = { searchQuery = it },
-                    onEdit = { editingTask = it; showTaskDialog = true },
+                    onEdit = { editingTask = it; prefillTitle = ""; showTaskDialog = true },
                     onFocus = { task -> startFocus(task, 25) },
-                    onPlus15 = { task -> store.addMinutes(task.id, 15); refresh() },
+                    onPlus15 = { task ->
+                        pendingLogEntry = store.addMinutes(task.id, 15)
+                        refresh()
+                    },
                     onDone = { task ->
                         if (task.done) store.reopenTask(task) else store.completeTask(task)
+                        refresh()
+                    },
+                    onPinToggle = { task ->
+                        store.pinSingleTask(if (task.pinned) null else task.id)
                         refresh()
                     },
                     onDefer = { deferTask = it }
@@ -587,6 +658,7 @@ fun LockInApp(
                     focusedToday = focusedToday,
                     streak = streak,
                     weekStats = weekStats,
+                    recentLogs = recentLogs,
                     onSelectTask = { focusTaskId = it },
                     onSelectPreset = { mins ->
                         resetFocus()
@@ -597,20 +669,17 @@ fun LockInApp(
                         if (focusRunning) pauseFocus()
                         else {
                             val selected = pending.find { it.id == focusTaskId }
-                            val resumeMins = if (focusRemainingSec > 0 && focusRemainingSec < focusPresetMins * 60) {
-                                focusPresetMins
-                            } else focusPresetMins
                             val endAt = System.currentTimeMillis() + focusRemainingSec.coerceAtLeast(1) * 1000L
                             focusEndAtMs = endAt
                             focusRunning = true
-                            store.saveActiveFocus(selected?.id, selected?.title ?: "Focus", resumeMins, endAt)
-                            FocusAlarmScheduler.schedule(context, endAt, selected?.title ?: "Focus", resumeMins)
+                            store.saveActiveFocus(selected?.id, selected?.title ?: "Focus", focusPresetMins, endAt)
+                            FocusAlarmScheduler.schedule(context, endAt, selected?.title ?: "Focus", focusPresetMins)
                         }
                     },
                     onLogNow = {
                         val elapsed = ((focusPresetMins * 60 - focusRemainingSec) / 60).coerceAtLeast(1)
                         resetFocus()
-                        store.addMinutes(focusTaskId, elapsed)
+                        pendingLogEntry = store.addMinutes(focusTaskId, elapsed)
                         refresh()
                     },
                     onReset = { resetFocus() }
@@ -618,12 +687,21 @@ fun LockInApp(
 
                 Tab.SETUP -> SetupView(
                     settings = settings,
+                    strictRuleLocked = strictRuleLocked,
+                    strictUnlockAt = strictUnlockAt,
+                    nowMs = nowMs,
                     updateStatus = updateStatus,
                     updateBusy = updateBusy,
                     updateProgress = updateProgress,
                     hasUpdate = availableUpdate != null,
+                    backupNote = backupNote,
                     onCheckUpdate = { checkUpdates(silent = false) },
                     onInstallUpdate = { installAvailableUpdate() },
+                    onOpenAppPicker = { showAppPicker = true },
+                    onRequestStrictUnlock = { store.requestStrictUnlock(); refresh() },
+                    onCancelStrictUnlock = { store.clearStrictUnlock(); refresh() },
+                    onExportBackup = { exportLauncher.launch("lockin-backup-${TaskEngine.todayIso()}.json") },
+                    onImportBackup = { importLauncher.launch(arrayOf("application/json", "*/*")) },
                     onSaveSettings = { updated ->
                         store.saveSettings(updated)
                         CheckpointScheduler.scheduleAll(context)
@@ -639,8 +717,9 @@ fun LockInApp(
     if (showTaskDialog) {
         TaskEditDialog(
             initial = editingTask,
+            prefillTitle = prefillTitle,
             bufferPercent = settings.bufferPercent,
-            onDismiss = { showTaskDialog = false },
+            onDismiss = { showTaskDialog = false; prefillTitle = "" },
             onSave = { title, deadline, nextAction, category, repeatRule ->
                 val existing = editingTask
                 if (existing == null) {
@@ -659,11 +738,13 @@ fun LockInApp(
                     )
                 }
                 showTaskDialog = false
+                prefillTitle = ""
                 refresh()
             },
             onDelete = { id ->
                 store.deleteTask(id)
                 showTaskDialog = false
+                prefillTitle = ""
                 refresh()
             }
         )
@@ -687,6 +768,50 @@ fun LockInApp(
         )
     }
 
+    pendingLogEntry?.let { entry ->
+        SessionNoteDialog(
+            entry = entry,
+            onDismiss = { pendingLogEntry = null },
+            onSave = { note ->
+                if (note.isNotBlank()) store.updateFocusLogNote(entry.id, note)
+                pendingLogEntry = null
+                refresh()
+            }
+        )
+    }
+
+    if (showNightReset) {
+        NightResetDialog(
+            pending = pending,
+            overdueCount = overdueCount,
+            onDismiss = { showNightReset = false },
+            onPickFirst = { task ->
+                store.pinSingleTask(task.id)
+                showNightReset = false
+                refresh()
+            },
+            onAddNew = {
+                showNightReset = false
+                editingTask = null
+                prefillTitle = ""
+                showTaskDialog = true
+            }
+        )
+    }
+
+    if (showAppPicker) {
+        AppPickerDialog(
+            selected = settings.customBlockedPackages,
+            strictLocked = strictRuleLocked,
+            onDismiss = { showAppPicker = false },
+            onSave = { nextSet ->
+                store.saveSettings(settings.copy(customBlockedPackages = nextSet))
+                showAppPicker = false
+                refresh()
+            }
+        )
+    }
+
     if (showGateDialog) {
         val waitSec = TaskEngine.overrideWaitSeconds(overridesToday)
         val canSkip = TaskEngine.canOverrideToday(overridesToday)
@@ -695,7 +820,7 @@ fun LockInApp(
             canSkip = canSkip,
             overridesToday = overridesToday,
             overdueCount = overdueCount,
-            dangerCount = danger.size,
+            dangerCount = allDanger.size,
             topTasks = unclearedDanger.take(3),
             onDismiss = { showGateDialog = false },
             onWork5m = {
@@ -768,6 +893,7 @@ private fun RadarView(
     overdueCount: Int,
     staleCount: Int,
     pendingCount: Int,
+    pinnedTask: TaskItem?,
     danger: List<TaskItem>,
     early: List<TaskItem>,
     staleDays: Int,
@@ -786,6 +912,7 @@ private fun RadarView(
     onFocus: (TaskItem) -> Unit,
     onPlus15: (TaskItem) -> Unit,
     onDone: (TaskItem) -> Unit,
+    onPinToggle: (TaskItem) -> Unit,
     onDefer: (TaskItem) -> Unit,
     onAdd: () -> Unit
 ) {
@@ -901,12 +1028,19 @@ private fun RadarView(
                 }
             }
         } else {
+            if (pinnedTask != null) {
+                item { SectionHeader("First", 1, LockColors.Amber) }
+                item(key = "pin_${pinnedTask.id}") {
+                    TaskCard(pinnedTask, staleDays, true, onEdit, onFocus, onPlus15, onDone, onPinToggle, onDefer)
+                }
+            }
+
             item { SectionHeader("Now", danger.size, LockColors.Danger) }
             if (danger.isEmpty()) {
-                item { Text("Nothing urgent.", color = LockColors.Muted, fontSize = 13.sp) }
+                item { Text("Nothing else urgent.", color = LockColors.Muted, fontSize = 13.sp) }
             } else {
                 items(danger, key = { it.id }) { task ->
-                    TaskCard(task, staleDays, onEdit, onFocus, onPlus15, onDone, onDefer)
+                    TaskCard(task, staleDays, false, onEdit, onFocus, onPlus15, onDone, onPinToggle, onDefer)
                 }
             }
 
@@ -916,7 +1050,7 @@ private fun RadarView(
                     SectionHeader("Soon", early.size, LockColors.Amber)
                 }
                 items(early, key = { "early_${it.id}" }) { task ->
-                    TaskCard(task, staleDays, onEdit, onFocus, onPlus15, onDone, onDefer)
+                    TaskCard(task, staleDays, false, onEdit, onFocus, onPlus15, onDone, onPinToggle, onDefer)
                 }
             }
         }
@@ -961,18 +1095,21 @@ private fun SectionHeader(title: String, count: Int, tint: Color) {
 private fun TaskCard(
     task: TaskItem,
     staleDays: Int,
+    highlightPinned: Boolean,
     onEdit: (TaskItem) -> Unit,
     onFocus: (TaskItem) -> Unit,
     onPlus15: (TaskItem) -> Unit,
     onDone: (TaskItem) -> Unit,
+    onPinToggle: (TaskItem) -> Unit,
     onDefer: (TaskItem) -> Unit
 ) {
     var expanded by remember(task.id) { mutableStateOf(false) }
     val info = TaskEngine.classify(task, staleDays)
-    val accent = when (info.zone) {
-        Zone.DANGER -> LockColors.Danger
-        Zone.EARLY -> LockColors.Amber
-        Zone.LATER, Zone.DONE -> LockColors.Green
+    val accent = when {
+        highlightPinned -> LockColors.Amber
+        info.zone == Zone.DANGER -> LockColors.Danger
+        info.zone == Zone.EARLY -> LockColors.Amber
+        else -> LockColors.Green
     }
     val chipText = when {
         task.done -> "Done"
@@ -988,8 +1125,8 @@ private fun TaskCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(LockColors.Surface)
-            .border(1.dp, LockColors.Border, RoundedCornerShape(20.dp))
+            .background(if (highlightPinned) LockColors.Surface2 else LockColors.Surface)
+            .border(1.dp, if (highlightPinned) LockColors.Amber.copy(alpha = 0.45f) else LockColors.Border, RoundedCornerShape(20.dp))
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1013,6 +1150,7 @@ private fun TaskCard(
         }
 
         val meta = buildList {
+            if (task.pinned && !task.done && !highlightPinned) add("#1")
             if (!task.done && task.internalDate.isNotBlank() && task.internalDate != task.deadline) {
                 add("By ${TaskEngine.formatShort(task.internalDate)}")
             } else if (task.deadline.isNotBlank()) {
@@ -1037,7 +1175,7 @@ private fun TaskCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(LockColors.Surface2)
+                    .background(if (highlightPinned) LockColors.Bg else LockColors.Surface2)
                     .padding(horizontal = 11.dp, vertical = 7.dp)
             )
         }
@@ -1056,7 +1194,8 @@ private fun TaskCard(
 
         if (expanded && !task.done) {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SmallChip(if (task.pinned) "Unpin" else "Pin #1", LockColors.AmberBg, LockColors.Amber) { onPinToggle(task); expanded = false }
                 SmallChip("+15m", LockColors.Surface2, LockColors.TextSoft) { onPlus15(task); expanded = false }
                 SmallChip("Later", LockColors.Surface2, LockColors.Muted) { onDefer(task); expanded = false }
                 SmallChip("Edit", LockColors.Surface2, LockColors.Muted) { onEdit(task); expanded = false }
@@ -1095,6 +1234,7 @@ private fun AllTasksView(
     onFocus: (TaskItem) -> Unit,
     onPlus15: (TaskItem) -> Unit,
     onDone: (TaskItem) -> Unit,
+    onPinToggle: (TaskItem) -> Unit,
     onDefer: (TaskItem) -> Unit
 ) {
     val base = when (filterKey) {
@@ -1135,7 +1275,7 @@ private fun AllTasksView(
             item { Text("No tasks here.", color = LockColors.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
         } else {
             items(filtered, key = { it.id }) { task ->
-                TaskCard(task, staleDays, onEdit, onFocus, onPlus15, onDone, onDefer)
+                TaskCard(task, staleDays, false, onEdit, onFocus, onPlus15, onDone, onPinToggle, onDefer)
             }
         }
         item { Spacer(Modifier.height(74.dp)) }
@@ -1152,6 +1292,7 @@ private fun FocusView(
     focusedToday: Int,
     streak: Int,
     weekStats: List<DayStat>,
+    recentLogs: List<FocusLogEntry>,
     onSelectTask: (String) -> Unit,
     onSelectPreset: (Int) -> Unit,
     onToggle: () -> Unit,
@@ -1269,7 +1410,7 @@ private fun FocusView(
             }
         }
 
-        // Minimal 7-Day Scoreboard
+        // 7-Day Scoreboard
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1306,6 +1447,41 @@ private fun FocusView(
                 }
             }
         }
+
+        // Quiet Progress & Learning Journal
+        if (recentLogs.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(LockColors.Surface)
+                    .border(1.dp, LockColors.Border, RoundedCornerShape(20.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Recent", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = LockColors.TextSoft)
+                recentLogs.take(6).forEach { log ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LockColors.Surface2)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(log.taskTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = LockColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(8.dp))
+                            Text("${log.minutes}m", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = LockColors.Green, fontWeight = FontWeight.Bold)
+                        }
+                        if (log.note.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(log.note, fontSize = 12.sp, color = LockColors.TextSoft)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -1320,12 +1496,21 @@ private fun MiniMetric(label: String, value: String, color: Color) {
 @Composable
 private fun SetupView(
     settings: AppSettings,
+    strictRuleLocked: Boolean,
+    strictUnlockAt: Long,
+    nowMs: Long,
     updateStatus: String,
     updateBusy: Boolean,
     updateProgress: Int,
     hasUpdate: Boolean,
+    backupNote: String,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onOpenAppPicker: () -> Unit,
+    onRequestStrictUnlock: () -> Unit,
+    onCancelStrictUnlock: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onClearDone: () -> Unit,
     onStartTour: () -> Unit
@@ -1363,6 +1548,7 @@ private fun SetupView(
     var cp2 by remember(settings.checkpoint2) { mutableStateOf(settings.checkpoint2) }
     var cp3 by remember(settings.checkpoint3) { mutableStateOf(settings.checkpoint3) }
     var updateToken by remember(settings.updateToken) { mutableStateOf(settings.updateToken) }
+    val cooldownLeftMs = (strictUnlockAt - nowMs).coerceAtLeast(0L)
 
     Column(
         modifier = Modifier
@@ -1410,11 +1596,77 @@ private fun SetupView(
         }
 
         Surface(color = LockColors.Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, LockColors.Border)) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Blocking", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LockColors.Text)
-                ToggleRow("Shorts (app & browser)", settings.blockShorts) { onSaveSettings(settings.copy(blockShorts = it)) }
-                ToggleRow("Reddit (app & browser)", settings.blockReddit) { onSaveSettings(settings.copy(blockReddit = it)) }
-                ToggleRow("All YouTube when locked", settings.blockAllYouTubeWhenLocked) { onSaveSettings(settings.copy(blockAllYouTubeWhenLocked = it)) }
+                ToggleRow("Shorts (app & browser)", settings.blockShorts) { next ->
+                    if (!strictRuleLocked || next) onSaveSettings(settings.copy(blockShorts = next))
+                }
+                ToggleRow("Reddit (app & browser)", settings.blockReddit) { next ->
+                    if (!strictRuleLocked || next) onSaveSettings(settings.copy(blockReddit = next))
+                }
+                ToggleRow("All YouTube when locked", settings.blockAllYouTubeWhenLocked) { next ->
+                    if (!strictRuleLocked || next) onSaveSettings(settings.copy(blockAllYouTubeWhenLocked = next))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LockColors.Surface2)
+                        .clickable { onOpenAppPicker() }
+                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Custom apps", color = LockColors.TextSoft, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("${settings.customBlockedPackages.size} selected", color = LockColors.Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
+                ToggleRow("Strict mode (10m cooldown)", settings.strictMode) { next ->
+                    if (next) {
+                        onCancelStrictUnlock()
+                        onSaveSettings(settings.copy(strictMode = true))
+                    } else if (!strictRuleLocked) {
+                        onCancelStrictUnlock()
+                        onSaveSettings(settings.copy(strictMode = false))
+                    }
+                }
+                if (settings.strictMode) {
+                    if (cooldownLeftMs > 0L) {
+                        val m = cooldownLeftMs / 60000L
+                        val s = (cooldownLeftMs % 60000L) / 1000L
+                        Text("Unlocking in %02d:%02d".format(m, s), fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LockColors.Amber)
+                    } else if (strictRuleLocked) {
+                        OutlinedButton(onClick = onRequestStrictUnlock, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(999.dp)) {
+                            Text("Start 10m cooldown to edit rules", color = LockColors.TextSoft, fontSize = 13.sp)
+                        }
+                    } else {
+                        Text("Unlocked — toggles editable now", fontSize = 12.sp, color = LockColors.Green)
+                    }
+                }
+            }
+        }
+
+        Surface(color = LockColors.Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, LockColors.Border)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Backup", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = LockColors.Text)
+                    if (backupNote.isNotBlank()) {
+                        Text(backupNote, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = LockColors.Green)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onExportBackup,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = LockColors.Surface3, contentColor = LockColors.Text)
+                    ) { Text("Export", fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = onImportBackup,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, LockColors.BorderStrong)
+                    ) { Text("Import", color = LockColors.TextSoft) }
+                }
             }
         }
 
@@ -1455,19 +1707,14 @@ private fun SetupView(
                             contentColor = if (hasUpdate) LockColors.Bg else LockColors.Text
                         )
                     ) {
-                        Text(
-                            if (updateBusy) "Working…" else if (hasUpdate) "Install Update" else "Check Update",
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text(if (updateBusy) "Working…" else if (hasUpdate) "Install Update" else "Check Update", fontWeight = FontWeight.Bold)
                     }
                     if (!AppUpdater.canInstall(context)) {
                         OutlinedButton(
                             onClick = { AppUpdater.openInstallPermissionSettings(context) },
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, LockColors.BorderStrong)
-                        ) {
-                            Text("Allow", color = LockColors.TextSoft, fontSize = 13.sp)
-                        }
+                        ) { Text("Allow", color = LockColors.TextSoft, fontSize = 13.sp) }
                     }
                 }
             }
@@ -1486,9 +1733,7 @@ private fun SetupView(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = LockColors.Surface3, contentColor = LockColors.Text)
-                ) {
-                    Text("Save Times", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("Save Times", fontWeight = FontWeight.Bold) }
                 TextButton(onClick = onClearDone, modifier = Modifier.align(Alignment.End)) {
                     Text("Clear Done", color = LockColors.Danger)
                 }
@@ -1536,6 +1781,7 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
 @Composable
 private fun TaskEditDialog(
     initial: TaskItem?,
+    prefillTitle: String,
     bufferPercent: Int,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String) -> Unit,
@@ -1543,13 +1789,17 @@ private fun TaskEditDialog(
 ) {
     val context = LocalContext.current
     val today = LocalDate.now()
-    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var title by remember { mutableStateOf(initial?.title ?: prefillTitle) }
     var deadline by remember { mutableStateOf(initial?.deadline ?: "") }
     var nextAction by remember { mutableStateOf(initial?.nextAction ?: "") }
     var category by remember { mutableStateOf(initial?.category ?: "Work") }
     var repeatRule by remember { mutableStateOf(initial?.repeatRule ?: "") }
 
-    val early = if (deadline.isNotBlank()) TaskEngine.computeInternalDate(deadline, bufferPercent) else ""
+    val parsed = remember(title, deadline) {
+        if (deadline.isBlank()) TaskEngine.parseNaturalInput(title, today) else null
+    }
+    val effectiveDeadline = deadline.ifBlank { parsed?.deadlineIso.orEmpty() }
+    val early = if (effectiveDeadline.isNotBlank()) TaskEngine.computeInternalDate(effectiveDeadline, bufferPercent, today) else ""
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1558,13 +1808,19 @@ private fun TaskEditDialog(
         title = { Text(if (initial == null) "New Task" else "Edit Task", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(title, { title = it }, placeholder = { Text("Task title") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    placeholder = { Text("Try: Lab report fri") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
 
-                // 1-tap date presets
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     val presets = listOf(
                         "Today" to TaskEngine.todayIso(today),
-                        "Tomorrow" to TaskEngine.todayIso(today.plusDays(1)),
+                        "Tmrw" to TaskEngine.todayIso(today.plusDays(1)),
                         "+3d" to TaskEngine.todayIso(today.plusDays(3)),
                         "+1w" to TaskEngine.todayIso(today.plusDays(7)),
                         "None" to ""
@@ -1576,7 +1832,7 @@ private fun TaskEditDialog(
                         }
                     }
                     SmallChip("Pick", LockColors.Surface2, LockColors.TextSoft) {
-                        val base = TaskEngine.parseDate(deadline) ?: today.plusDays(3)
+                        val base = TaskEngine.parseDate(effectiveDeadline) ?: today.plusDays(3)
                         DatePickerDialog(
                             context,
                             { _, y, m, d -> deadline = "%04d-%02d-%02d".format(y, m + 1, d) },
@@ -1587,11 +1843,11 @@ private fun TaskEditDialog(
                     }
                 }
 
-                if (early.isNotBlank()) {
-                    Text("Finish by ${TaskEngine.formatShort(early)} · Due ${TaskEngine.formatShort(deadline)}", color = LockColors.Amber, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                if (effectiveDeadline.isNotBlank()) {
+                    val autoTag = if (deadline.isBlank() && parsed?.deadlineIso?.isNotBlank() == true) "Auto · " else ""
+                    Text("${autoTag}By ${TaskEngine.formatShort(early)} · Due ${TaskEngine.formatShort(effectiveDeadline)}", color = LockColors.Amber, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
 
-                // 1-tap repeat pills
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("" to "Once", "daily" to "Daily", "weekly" to "Weekly").forEach { (rule, label) ->
                         val active = repeatRule == rule
@@ -1601,7 +1857,7 @@ private fun TaskEditDialog(
                     }
                 }
 
-                OutlinedTextField(nextAction, { nextAction = it }, placeholder = { Text("First 5-min step (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                OutlinedTextField(nextAction, { nextAction = it }, placeholder = { Text("First step (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     listOf("Work", "Study", "Personal", "Errand").forEach { tag ->
@@ -1625,12 +1881,13 @@ private fun TaskEditDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (title.isNotBlank()) onSave(title, deadline, nextAction, category, repeatRule) },
+                onClick = {
+                    val finalTitle = if (deadline.isBlank() && parsed?.deadlineIso?.isNotBlank() == true) parsed.title else title.trim()
+                    if (finalTitle.isNotBlank()) onSave(finalTitle, effectiveDeadline, nextAction, category, repeatRule)
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = LockColors.Text, contentColor = LockColors.Bg),
                 shape = RoundedCornerShape(999.dp)
-            ) {
-                Text("Save", fontWeight = FontWeight.Bold)
-            }
+            ) { Text("Save", fontWeight = FontWeight.Bold) }
         }
     )
 }
@@ -1654,6 +1911,147 @@ private fun DeferDialog(task: TaskItem, onDismiss: () -> Unit, onConfirm: (Strin
             Button(
                 onClick = { if (reason.isNotBlank()) onConfirm(reason) },
                 colors = ButtonDefaults.buttonColors(containerColor = LockColors.Danger, contentColor = Color.White),
+                shape = RoundedCornerShape(999.dp)
+            ) { Text("Save", fontWeight = FontWeight.Bold) }
+        }
+    )
+}
+
+@Composable
+private fun SessionNoteDialog(entry: FocusLogEntry, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var note by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LockColors.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("+${entry.minutes}m logged", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(entry.taskTitle, color = LockColors.Muted, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = { Text("What did you finish or learn?") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Skip", color = LockColors.Muted) } },
+        confirmButton = {
+            Button(
+                onClick = { onSave(note) },
+                colors = ButtonDefaults.buttonColors(containerColor = LockColors.Text, contentColor = LockColors.Bg),
+                shape = RoundedCornerShape(999.dp)
+            ) { Text("Save", fontWeight = FontWeight.Bold) }
+        }
+    )
+}
+
+@Composable
+private fun NightResetDialog(
+    pending: List<TaskItem>,
+    overdueCount: Int,
+    onDismiss: () -> Unit,
+    onPickFirst: (TaskItem) -> Unit,
+    onAddNew: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LockColors.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Night Reset", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "${pending.size} open · $overdueCount overdue. Pick tomorrow's #1:",
+                    fontSize = 13.sp,
+                    color = LockColors.Muted
+                )
+                pending.take(5).forEach { task ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (task.pinned) LockColors.AmberBg else LockColors.Surface2)
+                            .clickable { onPickFirst(task) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(task.title, color = LockColors.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (task.pinned) Text("#1", color = LockColors.Amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Done", color = LockColors.Muted) } },
+        confirmButton = {
+            Button(
+                onClick = onAddNew,
+                colors = ButtonDefaults.buttonColors(containerColor = LockColors.Text, contentColor = LockColors.Bg),
+                shape = RoundedCornerShape(999.dp)
+            ) { Text("+ Add", fontWeight = FontWeight.Bold) }
+        }
+    )
+}
+
+@Composable
+private fun AppPickerDialog(
+    selected: Set<String>,
+    strictLocked: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>) -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var working by remember(selected) { mutableStateOf(selected) }
+    val apps = remember { loadInstalledApps(context) }
+    val filtered = remember(apps, query) {
+        if (query.isBlank()) apps else apps.filter { it.label.contains(query, ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LockColors.Surface,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Blocked Apps", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(query, { query = it }, placeholder = { Text("Search apps") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                Column(modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    filtered.forEach { app ->
+                        val isChecked = app.packageName in working
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    working = if (isChecked) {
+                                        if (strictLocked) working else working - app.packageName
+                                    } else working + app.packageName
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { checked ->
+                                    working = if (checked) working + app.packageName else if (strictLocked) working else working - app.packageName
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = LockColors.Danger)
+                            )
+                            Text(app.label, color = LockColors.TextSoft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = LockColors.Muted) } },
+        confirmButton = {
+            Button(
+                onClick = { onSave(working) },
+                colors = ButtonDefaults.buttonColors(containerColor = LockColors.Text, contentColor = LockColors.Bg),
                 shape = RoundedCornerShape(999.dp)
             ) { Text("Save", fontWeight = FontWeight.Bold) }
         }
@@ -1725,9 +2123,7 @@ private fun GatePauseDialog(
                     )
                 }
             } else {
-                TextButton(onClick = onDismiss) {
-                    Text("Close", color = LockColors.Muted)
-                }
+                TextButton(onClick = onDismiss) { Text("Close", color = LockColors.Muted) }
             }
         },
         confirmButton = {
@@ -1736,6 +2132,23 @@ private fun GatePauseDialog(
             }
         }
     )
+}
+
+private fun loadInstalledApps(context: Context): List<InstalledAppItem> {
+    val pm = context.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val resolved = pm.queryIntentActivities(intent, 0)
+    val selfPkg = context.packageName
+    return resolved
+        .map { ri ->
+            InstalledAppItem(
+                packageName = ri.activityInfo.packageName,
+                label = ri.loadLabel(pm).toString()
+            )
+        }
+        .filter { it.packageName != selfPkg && it.packageName != "com.android.settings" }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
 }
 
 private fun isAccessibilityEnabled(context: Context): Boolean {

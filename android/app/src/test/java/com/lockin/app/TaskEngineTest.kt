@@ -112,4 +112,50 @@ class TaskEngineTest {
         assertFalse(TaskEngine.canOverrideToday(2))
         assertFalse(TaskEngine.canOverrideToday(5))
     }
+
+    @Test
+    fun parseNaturalInput_extractsCommonDatePhrases() {
+        val p1 = TaskEngine.parseNaturalInput("Lab report today", today)
+        assertEquals("Lab report", p1.title)
+        assertEquals("2026-12-23", p1.deadlineIso)
+
+        val p2 = TaskEngine.parseNaturalInput("Call bank tmrw", today)
+        assertEquals("Call bank", p2.title)
+        assertEquals("2026-12-24", p2.deadlineIso)
+
+        val p3 = TaskEngine.parseNaturalInput("Demo +3d", today)
+        assertEquals("Demo", p3.title)
+        assertEquals("2026-12-26", p3.deadlineIso)
+
+        val p4 = TaskEngine.parseNaturalInput("Clean room +2w", today)
+        assertEquals("Clean room", p4.title)
+        assertEquals("2027-01-06", p4.deadlineIso)
+
+        // 2026-12-23 is Wednesday -> "fri" = 2026-12-25
+        val p5 = TaskEngine.parseNaturalInput("Submit slides fri", today)
+        assertEquals("Submit slides", p5.title)
+        assertEquals("2026-12-25", p5.deadlineIso)
+
+        val p6 = TaskEngine.parseNaturalInput("Pay rent 28 dec", today)
+        assertEquals("Pay rent", p6.title)
+        assertEquals("2026-12-28", p6.deadlineIso)
+
+        val p7 = TaskEngine.parseNaturalInput("Renew card jan 5", today)
+        assertEquals("Renew card", p7.title)
+        assertEquals("2027-01-05", p7.deadlineIso)
+
+        val bare = TaskEngine.parseNaturalInput("today", today)
+        assertEquals("today", bare.title)
+        assertEquals("", bare.deadlineIso)
+    }
+
+    @Test
+    fun sortedTasks_placesPinnedPendingTaskFirst() {
+        val fresh = epochFor(today)
+        val list = listOf(
+            TaskItem("o", "Overdue", deadline = "2026-12-20", lastTouchedAt = fresh),
+            TaskItem("p", "Pinned", deadline = "2027-01-10", internalDate = "2027-01-04", lastTouchedAt = fresh, pinned = true)
+        )
+        assertEquals(listOf("p", "o"), TaskEngine.sortedTasks(list, 3, today).map { it.id })
+    }
 }

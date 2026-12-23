@@ -4,8 +4,8 @@ plugins {
 }
 
 val ciRunNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull()
-val appVersionCode = if (ciRunNumber != null && ciRunNumber > 0) ciRunNumber + 10 else 3
-val appVersionName = if (ciRunNumber != null && ciRunNumber > 0) "1.2.$ciRunNumber" else "1.2.0"
+val appVersionCode = if (ciRunNumber != null && ciRunNumber > 0) ciRunNumber + 10 else 4
+val appVersionName = if (ciRunNumber != null && ciRunNumber > 0) "1.3.$ciRunNumber" else "1.3.0"
 
 val keystoreFilePath = System.getenv("KEYSTORE_FILE")
 val keystorePass = System.getenv("KEYSTORE_PASS")
@@ -52,8 +52,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasFixedKeystore) {
-                signingConfig = signingConfigs.getByName("fixedDebug")
+            signingConfig = if (hasFixedKeystore) {
+                signingConfigs.getByName("fixedDebug")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
         debug {

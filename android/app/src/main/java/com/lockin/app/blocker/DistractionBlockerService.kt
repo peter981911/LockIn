@@ -6,6 +6,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.lockin.app.MainActivity
 import com.lockin.app.data.TaskStore
+import com.lockin.app.model.AppSettings
 
 class DistractionBlockerService : AccessibilityService() {
 
@@ -33,19 +34,24 @@ class DistractionBlockerService : AccessibilityService() {
         "com.google.android.youtube:id/reel_player_page_container",
         "com.google.android.youtube:id/reel_watch_fragment_root",
         "com.google.android.youtube:id/reel_recycler",
-        "com.google.android.youtube:id/reel_player_underlay"
+        "com.google.android.youtube:id/reel_player_underlay",
+        "com.google.android.youtube:id/reel_player_overlay_root"
     )
 
     private var lastRedirectAt = 0L
     private var cachedVersion = -1L
     private var cachedAtMs = 0L
-    private var cachedSettings = com.lockin.app.model.AppSettings()
+    private var cachedSettings = AppSettings()
     private var cachedGateLocked = false
     private var cachedUnlockUntilMs = 0L
+    private var cachedStrictUnlocked = false
+    private var cachedHasUrgent = false
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
+        if (pkg == applicationContext.packageName) return
+
         val now = System.currentTimeMillis()
         if (now - lastRedirectAt < 3000L) return
 
@@ -54,25 +60,42 @@ class DistractionBlockerService : AccessibilityService() {
         if (ver != cachedVersion || now - cachedAtMs > 2000L) {
             cachedSettings = store.getSettings()
             cachedUnlockUntilMs = store.getGateUnlockUntilMs()
+            cachedHasUrgent = store.hasUnclearedUrgentTasks()
             cachedGateLocked = store.isGateLocked()
+            cachedStrictUnlocked = store.isStrictUnlockedNow()
             cachedVersion = ver
             cachedAtMs = now
         }
 
+        val settings = cachedSettings
+
+        // Optional Strict Mode: block tampering with LockIn inside Android Settings while urgent tasks exist
+        if (settings.strictMode && cachedHasUrgent && !cachedStrictUnlocked && pkg == "com.android.settings") {
+            if (isTamperingWithLockIn(rootInActiveWindow)) {
+                redirect("Strict Mode active — use cooldown in Settings", now)
+                return
+            }
+        }
+
+        // Fast exit for packages we don't care about
+        val isBuiltInWatched = pkg in redditPackages || pkg == "com.google.android.youtube" || pkg in browserUrlViewIds
+        val isCustomBlocked = pkg in settings.customBlockedPackages
+        if (!isBuiltInWatched && !isCustomBlocked) return
+
         if (now < cachedUnlockUntilMs) return
 
-        val settings = cachedSettings
-        val gateLocked = cachedGateLocked
-
         var blockMessage = ""
-
         when {
+            isCustomBlocked -> {
+                blockMessage = "App blocked"
+            }
+
             pkg in redditPackages && settings.blockReddit -> {
                 blockMessage = "Reddit blocked"
             }
 
             pkg == "com.google.android.youtube" -> {
-                if (settings.blockAllYouTubeWhenLocked && gateLocked) {
+                if (settings.blockAllYouTubeWhenLocked && cachedGateLocked) {
                     blockMessage = "YouTube paused — clear urgent tasks"
                 } else if (settings.blockShorts && isShortsScreenOpen(rootInActiveWindow)) {
                     blockMessage = "Shorts blocked"
@@ -81,18 +104,42 @@ class DistractionBlockerService : AccessibilityService() {
 
             pkg in browserUrlViewIds -> {
                 val url = readBrowserUrl(pkg, rootInActiveWindow) ?: return
-                blockMessage = evaluateBrowserUrl(url, settings.blockReddit, settings.blockShorts, settings.blockAllYouTubeWhenLocked, gateLocked)
+                blockMessage = evaluateBrowserUrl(
+                    url,
+                    settings.blockReddit,
+                    settings.blockShorts,
+                    settings.blockAllYouTubeWhenLocked,
+                    cachedGateLocked
+                )
             }
         }
 
         if (blockMessage.isNotEmpty()) {
-            lastRedirectAt = now
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            val intent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra("blocked_reason", blockMessage)
+            redirect(blockMessage, now)
+        }
+    }
+
+    private fun redirect(message: String, now: Long) {
+        lastRedirectAt = now
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("blocked_reason", message)
+        }
+        startActivity(intent)
+    }
+
+    private fun isTamperingWithLockIn(root: AccessibilityNodeInfo?): Boolean {
+        root ?: return false
+        return try {
+            val matches = root.findAccessibilityNodeInfosByText("LockIn")
+            if (matches.isNullOrEmpty()) return false
+            val dangerWords = listOf("Force stop", "Uninstall", "Disable", "Use LockIn Blocker", "Stop")
+            dangerWords.any { word ->
+                !root.findAccessibilityNodeInfosByText(word).isNullOrEmpty()
             }
-            startActivity(intent)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -103,7 +150,7 @@ class DistractionBlockerService : AccessibilityService() {
             for (viewId in ids) {
                 val nodes = root.findAccessibilityNodeInfosByViewId(viewId)
                 val node = nodes?.firstOrNull() ?: continue
-                if (node.isFocused) return null // Don't kick while typing a search query
+                if (node.isFocused) return null
                 val text = node.text?.toString()?.trim()?.lowercase()
                 if (!text.isNullOrEmpty()) return text
             }
@@ -133,8 +180,7 @@ class DistractionBlockerService : AccessibilityService() {
             clean.startsWith("m.youtube.com") ||
             clean.startsWith("youtu.be")
         if (isYt) {
-            val isShortsPath = clean.contains("/shorts") || clean.startsWith("youtube.com/shorts")
-            if (blockShorts && isShortsPath) return "Shorts blocked"
+            if (blockShorts && clean.contains("/shorts")) return "Shorts blocked"
             if (blockAllYouTube && gateLocked) return "YouTube paused — clear urgent tasks"
         }
         return ""
@@ -147,7 +193,13 @@ class DistractionBlockerService : AccessibilityService() {
                 val found = root.findAccessibilityNodeInfosByViewId(viewId)
                 if (!found.isNullOrEmpty()) return true
             }
-            false
+            // Fallback heuristic resilient to YouTube view-ID renames:
+            // Require Remix + Sound while excluding normal watch-page seek bars.
+            val hasWatchTimeBar = !root.findAccessibilityNodeInfosByViewId("com.google.android.youtube:id/time_bar").isNullOrEmpty()
+            if (hasWatchTimeBar) return false
+            val hasRemix = !root.findAccessibilityNodeInfosByText("Remix").isNullOrEmpty()
+            val hasSound = !root.findAccessibilityNodeInfosByText("Sound").isNullOrEmpty()
+            hasRemix && hasSound
         } catch (_: Exception) {
             false
         }

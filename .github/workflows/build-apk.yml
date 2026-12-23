@@ -57,16 +57,16 @@ jobs:
             echo "KEYSTORE_FILE=/tmp/lockin-signing.jks" >> "$GITHUB_ENV"
             echo "Using permanent keystore for in-place updates."
           else
-            echo "WARNING: KEYSTORE_BASE64 secret not set; falling back to ephemeral debug key."
+            echo "WARNING: KEYSTORE_BASE64 secret not set; signing release APK with default debug key."
           fi
 
-      - name: Run unit tests, lint, and build Debug APK
+      - name: Run unit tests, lint, and build Release APK
         env:
           BUILD_NUMBER: ${{ github.run_number }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
-        run: gradle testDebugUnitTest lintDebug assembleDebug --stacktrace
+        run: gradle testDebugUnitTest lintDebug assembleRelease --stacktrace
 
       - name: Generate version.json metadata
         env:
@@ -76,8 +76,8 @@ jobs:
           import json, os, subprocess
           run = int(os.environ["BUILD_NUMBER"])
           notes = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()
-          data = {"versionCode": run + 10, "versionName": f"1.2.{run}", "notes": notes}
-          out = "app/build/outputs/apk/debug/version.json"
+          data = {"versionCode": run + 10, "versionName": f"1.3.{run}", "notes": notes}
+          out = "app/build/outputs/apk/release/version.json"
           with open(out, "w", encoding="utf-8") as f:
               json.dump(data, f, indent=2)
           print(json.dumps(data, indent=2))
@@ -97,8 +97,8 @@ jobs:
         with:
           name: LockIn-Android-APK
           path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/version.json
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/version.json
           retention-days: 30
 
       - name: Publish direct APK release on main
@@ -106,9 +106,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: LockIn v1.2.${{ github.run_number }}
-          body: Direct APK download — tap app-debug.apk below (or update right inside LockIn).
+          name: LockIn v1.3.${{ github.run_number }}
+          body: Direct APK download — tap app-release.apk below (or update inside LockIn).
           files: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/debug/version.json
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/version.json
           make_latest: "true"

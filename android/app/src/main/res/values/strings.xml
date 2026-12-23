@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">LockIn</string>
     <string name="widget_name">LockIn</string>
+    <string name="tile_label">LockIn +</string>
     <string name="accessibility_label">LockIn Blocker</string>
-    <string name="accessibility_description">Blocks Reddit and YouTube Shorts in apps and supported browsers while urgent tasks need work.</string>
+    <string name="accessibility_description">Blocks distracting apps, Reddit, and YouTube Shorts while urgent tasks need work.</string>
 </resources>
